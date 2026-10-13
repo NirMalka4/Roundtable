@@ -1,0 +1,18 @@
+{
+  "name": "roundtable-local",
+  "metadata": {
+    "description": "Roundtable code-review and evaluation workflows",
+    "version": "1.0.0"
+  },
+  "owner": {
+    "name": "Roundtable"
+  },
+  "plugins": [
+    {
+      "name": "roundtable",
+      "description": "Roundtable code-review and evaluation workflows",
+      "version": "1.0.0",
+      "source": "./plugins/roundtable"
+    }
+  ]
+}

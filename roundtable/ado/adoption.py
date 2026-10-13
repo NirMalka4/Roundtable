@@ -19,6 +19,7 @@ from roundtable.ado_client import ado_auth_header, build_ado_base_url, encode_se
 from roundtable.adoption import (
     CollectionResult,
     ReviewRecord,
+    metadata_marker_texts,
     parse_label,
     parse_metadata_markers,
 )
@@ -366,8 +367,8 @@ def _metadata_comments(threads: object) -> Iterator[str]:
             if not isinstance(comment, dict):
                 continue
             content = str(comment.get("content") or "")
-            if "Roundtable-Metadata:v1:" in content:
-                yield content
+            if "Roundtable-Metadata:" in content:
+                yield from metadata_marker_texts(content) or [content]
 
 
 def _within_bounds(record: ReviewRecord, lower: datetime | None, upper: datetime | None) -> bool:

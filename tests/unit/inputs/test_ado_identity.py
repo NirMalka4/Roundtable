@@ -6,14 +6,9 @@ graceful-degradation behavior is what we assert.
 
 from __future__ import annotations
 
-import sys
 from dataclasses import FrozenInstanceError
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent))
-from _gitrepo import _git, _init_repo
 
 from roundtable.inputs import ado_identity
 from roundtable.inputs.ado_identity import (
@@ -62,29 +57,8 @@ def test_non_ado_remote_yields_empty():
     assert resolve_ado_identities(remote_url="https://github.com/foo/bar.git") == []
 
 
-def test_no_remote_no_path_yields_empty():
+def test_no_remote_yields_empty():
     assert resolve_ado_identities() == []
-
-
-def test_local_mode_reads_origin_remote(tmp_path):
-    repo = tmp_path / "Repo"
-    _init_repo(repo)
-    _git(
-        repo,
-        "remote",
-        "add",
-        "origin",
-        "https://dev.azure.com/contoso/ExampleProject/_git/ExampleRepo",
-    )
-    ids = resolve_ado_identities(repo_path=str(repo))
-    assert len(ids) == 1
-    assert ids[0].org == "contoso" and ids[0].project == "ExampleProject"
-
-
-def test_local_mode_no_origin_yields_empty(tmp_path):
-    repo = tmp_path / "Repo"
-    _init_repo(repo)
-    assert resolve_ado_identities(repo_path=str(repo)) == []
 
 
 def test_enrichment_fills_guids_when_available(monkeypatch):

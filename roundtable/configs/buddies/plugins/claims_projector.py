@@ -24,9 +24,7 @@ stricter than it says.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict
 from typing import Any
 
 from roundtable.ado import PublishableFinding, compute_stable_hash
@@ -36,7 +34,7 @@ from roundtable.extraction import NormalizedLocation
 from roundtable.plugins import register_projector
 
 from .claims import ClaimContext, build_contexts
-from .commenter import BuddiesCommenter
+from .commenter import BuddiesCommenter, render_accepted_remediation
 from .coverage import reviewer_coverage
 from .judge_output import judge_payload, parsed_outputs
 from .peer_finding_index import build_peer_finding_index
@@ -77,24 +75,13 @@ def _stable_hash(context: ClaimContext, locations: Sequence[NormalizedLocation])
     """The dedup identity of a published claim: what it says and where it says it.
 
     Deliberately excludes the session id so re-reviewing the same PR recognizes an
-    already-posted comment instead of duplicating it.
+    already-posted comment instead of duplicating it. Remediation qualification
+    details that do not appear in the thread are excluded as well.
     """
     signatures = [f"{loc.file_path}:{loc.start_line}:{loc.end_line}" for loc in locations]
-    reviewer_remediation = context.accepted_remediation
-    remediation_payload = (
-        json.dumps(asdict(reviewer_remediation), sort_keys=True)
-        if reviewer_remediation is not None
-        else ""
-    )
+    remediation_payload = "\n\n".join(render_accepted_remediation(context.accepted_remediation))
     decision = context.remediation_decision
-    decision_payload = ""
-    if decision is not None:
-        decision_payload = decision.decision
-        if decision.publishes:
-            decision_payload += json.dumps(
-                [asdict(item) for item in decision.evidence],
-                sort_keys=True,
-            )
+    decision_state = decision.decision if decision is not None else ""
     return compute_stable_hash(
         [
             context.id,
@@ -104,7 +91,7 @@ def _stable_hash(context: ClaimContext, locations: Sequence[NormalizedLocation])
             *(e.rendered for e in context.evidence),
             str(context.claim.get("primary_source_finding_id") or ""),
             remediation_payload,
-            decision_payload,
+            decision_state,
             *signatures,
         ]
     )

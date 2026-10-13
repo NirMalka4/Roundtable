@@ -45,6 +45,8 @@ def _capabilities(
     models=None,
     builtin=None,
     always_on=None,
+    reasoning_supported=None,
+    reasoning_efforts=None,
 ) -> RuntimeCapabilities:
     configured_models = {entry.model for entry in _CONFIG.entries if entry.is_llm and entry.model}
     return RuntimeCapabilities(
@@ -55,6 +57,14 @@ def _capabilities(
         sdk_package_version="1.0.10rc1",
         sdk_protocol_version="3",
         tool_source="cache",
+        reasoning_effort_supported_models=frozenset(
+            configured_models if reasoning_supported is None else reasoning_supported
+        ),
+        reasoning_efforts_by_model=(
+            {model: frozenset({"medium", "high"}) for model in configured_models}
+            if reasoning_efforts is None
+            else reasoning_efforts
+        ),
     )
 
 
@@ -125,6 +135,40 @@ def test_validate_agents_flags_missing_model():
 def test_validate_agents_accepts_explicit_live_model_availability():
     report = validate_agents(config=_CONFIG, runtime_capabilities=_capabilities())
     assert report.ok
+
+
+def test_validate_agents_accepts_supported_reasoning_effort():
+    cfg = _config_from(_replace_one("Judge", reasoning_effort="high"))
+    report = validate_agents(config=cfg, runtime_capabilities=_capabilities())
+    assert report.ok
+
+
+def test_validate_agents_groups_unsupported_reasoning_effort():
+    entries = tuple(
+        replace(entry, reasoning_effort="xhigh") if entry.key in {"Deadlock", "Judge"} else entry
+        for entry in _CONFIG.entries
+    )
+    report = validate_agents(
+        config=_config_from(entries),
+        runtime_capabilities=_capabilities(),
+    )
+
+    assert not report.ok
+    assert len(report.errors) == 1
+
+
+def test_validate_agents_rejects_missing_reasoning_metadata():
+    cfg = _config_from(_replace_one("Judge", reasoning_effort="high"))
+    report = validate_agents(
+        config=cfg,
+        runtime_capabilities=_capabilities(
+            reasoning_supported=set(),
+            reasoning_efforts={},
+        ),
+    )
+
+    assert not report.ok
+    assert len(report.errors) == 1
 
 
 def test_validate_agents_groups_unavailable_models_into_one_failure():

@@ -89,13 +89,74 @@ def test_projection_removes_nested_remediation_and_preserves_proof() -> None:
     assert "proposal was not executed" not in rendered
 
 
-def test_projection_names_unavailable_reviewers() -> None:
+def test_projection_attaches_verified_execution_reference_and_source_counts() -> None:
+    payload = {
+        "intent": "Check the expired-token branch.",
+        "findings": [
+            {
+                "id": "RG-01",
+                "evidence": "measured",
+                "evidence_sources": [
+                    {
+                        "kind": "execution",
+                        "basis": "executed",
+                        "reference": "tests/test_auth.py::test_expired",
+                        "operation": "test",
+                    }
+                ],
+            }
+        ],
+    }
+    outcome = SimpleNamespace(
+        response=json.dumps(payload),
+        valid=True,
+        attempts_detail=[
+            SimpleNamespace(
+                outcome="submission_valid",
+                tool_calls=[
+                    {
+                        "callRef": "call-003",
+                        "name": "powershell",
+                        "ok": True,
+                        "exitCode": 0,
+                        "execution": {
+                            "operation": "test",
+                            "targets": ["tests/test_auth.py::test_expired"],
+                        },
+                    }
+                ],
+            )
+        ],
+    )
+
+    rendered = _render_adjudication_inputs({"redgreen": outcome}, None, _entry("redgreen"))
+    raw = rendered.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
+    projected = json.loads(raw)
+    source = projected["findings"][0]["evidence_sources"][0]
+    assert source["verified_execution"] == {
+        "execution_ref": "call-003",
+        "tool": "powershell",
+        "status": "succeeded",
+        "exit_code": 0,
+    }
+    assert projected["evidence_summary"] == {"source_counts": {"execution": 1}}
+
+
+def test_projection_names_unavailable_reviewers(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "roundtable.runtime.get_agent_display_name",
+        lambda key: key,
+    )
     rendered = _render_adjudication_inputs({}, None, _entry("redgreen"))
     assert "redgreen [UNAVAILABLE]" in rendered
     assert "did not run" in rendered
 
 
-def test_projection_names_invalid_json() -> None:
+def test_projection_names_invalid_json(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "roundtable.runtime.get_agent_display_name",
+        lambda key: key,
+    )
     rendered = _render_adjudication_inputs({"bigoh": _outcome("not json")}, None, _entry("bigoh"))
     assert "bigoh [UNAVAILABLE]" in rendered
     assert "not valid JSON" in rendered

@@ -6,7 +6,7 @@ authoritative pre-flight is `python scripts/gates.py` (`CONTRIBUTING.md`).
 ## Non-derivable rules
 
 - For an explicit user-requested review in a supported scope, use
-  `.github/skills/roundtable-review/SKILL.md` instead of reviewing directly or dispatching
+  `plugins/roundtable/skills/roundtable-review/SKILL.md` instead of reviewing directly or dispatching
   specialist reviewers. Higher-priority runtime instructions still govern. Routine self-checks
   while implementing work are not explicit review requests.
 - `roundtable/configs/<bundle>/agent_graph.yaml` is the agent-graph source of
@@ -68,8 +68,8 @@ authoritative pre-flight is `python scripts/gates.py` (`CONTRIBUTING.md`).
 
 | Task | Start here |
 |---|---|
-| Explicit PR, committed-branch, or frozen-session review | `.github/skills/roundtable-review/SKILL.md` |
-| Exact-diff evaluation draft and finding publication | `.github/skills/roundtable-evaluation-pr/SKILL.md` |
+| Explicit PR, committed-branch, or frozen-session review | `plugins/roundtable/skills/roundtable-review/SKILL.md` |
+| Exact-diff evaluation draft and finding publication | `plugins/roundtable/skills/roundtable-evaluation-pr/SKILL.md` |
 | Graph model, loading, fingerprint, predicates | `roundtable/graph/__init__.py` |
 | Bundle paths and shipped roots | `roundtable/bundle/__init__.py` |
 | User/workspace settings | `roundtable/settings/__init__.py` |
@@ -82,6 +82,8 @@ authoritative pre-flight is `python scripts/gates.py` (`CONTRIBUTING.md`).
 | Evaluation ordering contract | `roundtable/evaluation/core.py` |
 | Azure DevOps adapters | `roundtable/ado/__init__.py` |
 | Prompt composition and agent identity | `roundtable/runtime/__init__.py` |
+| Pinned review snapshots and consecutive-review eligibility | `roundtable/inputs/__init__.py` |
+| Shared review-scope wire contract | `roundtable/types/__init__.py` |
 | Frozen-session capture and exact replay | `roundtable/inputs/replay.py` |
 | Output validation | `roundtable/validation/__init__.py` |
 | PR adoption collection, querying, retry, and HTML reporting | `.github/skills/roundtable-adoption/SKILL.md` |

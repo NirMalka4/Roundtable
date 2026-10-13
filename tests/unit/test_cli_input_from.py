@@ -14,6 +14,13 @@ from roundtable.runtime.agent_setup import ValidationReport
 from roundtable.settings import ReviewConfig
 
 
+def test_replay_progress_is_flushed_to_stderr(capsys) -> None:
+    cli._replay_progress("[1/3] Packing Git history")
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "[replay] [1/3] Packing Git history\n"
+
+
 @pytest.mark.parametrize(
     ("extra", "name"),
     [
@@ -140,7 +147,9 @@ def test_replay_restores_payload_ado_mcp_cwd_and_add_dirs(tmp_path, monkeypatch)
     recorded_workspace = r"C:\recorded\worktree"
     context = replay_context_from_dict(
         {
-            "version": 1,
+            "version": 3,
+            "producerVersion": "4.8.1",
+            "gitPolicyVersion": 1,
             "repository": {
                 "name": "Repo",
                 "fetchUrl": "https://dev.azure.com/org/project/_git/Repo",
@@ -153,22 +162,26 @@ def test_replay_restores_payload_ado_mcp_cwd_and_add_dirs(tmp_path, monkeypatch)
                 "sourceBranch": "feature",
                 "baseBranch": "main",
             },
-            "adoIdentities": [
+            "providerIdentities": [
                 {
-                    "org": "org",
-                    "project": "project",
-                    "repoName": "Repo",
-                    "remoteUrl": "https://dev.azure.com/org/project/_git/Repo",
+                    "provider": "azure_devops",
                     "host": "dev.azure.com",
-                    "repositoryId": "rid",
-                    "projectId": "pid",
+                    "locator": "org/project/Repo",
+                    "displayName": "Repo",
+                    "extensions": {
+                        "organization": "org",
+                        "project": "project",
+                        "remoteUrl": "https://dev.azure.com/org/project/_git/Repo",
+                        "repositoryId": "rid",
+                        "projectId": "pid",
+                    },
                 }
             ],
             "changedFiles": ["src/file.py"],
             "sessionHeader": f"workspace_path: {json.dumps(recorded_workspace)}\n",
             "workspacePath": recorded_workspace,
             "hintArtifact": None,
-            "workspaceOverlay": None,
+            "objectBundle": None,
         }
     )
     saved = ReplaySession(
@@ -181,7 +194,7 @@ def test_replay_restores_payload_ado_mcp_cwd_and_add_dirs(tmp_path, monkeypatch)
     worktree.mkdir()
     workspace = SimpleNamespace(
         path=worktree,
-        mode="local-worktree",
+        mode="managed-snapshot",
         source_sha="a" * 40,
         base_sha="b" * 40,
         clone_path=tmp_path / "clone",
@@ -240,16 +253,22 @@ def test_replay_restores_payload_ado_mcp_cwd_and_add_dirs(tmp_path, monkeypatch)
         concurrency=None,
     )
     review_config = ReviewConfig(3, 2, tmp_path / "artifacts", False, ())
-    configuration = SimpleNamespace(entries={})
+    configuration = SimpleNamespace(entries={}, fingerprint="graph")
 
     assert cli._execute_review(args, target, review_config, configuration) == 0
     assert captured["config"] is configuration
+    assert captured["provenance"]["graphConfigSha"] == configuration.fingerprint
     assert captured["source_payloads"] == saved.source_payloads
-    assert json.dumps(str(worktree)) in captured["session_header"]
-    assert json.dumps(recorded_workspace) not in captured["session_header"]
+    assert captured["session_header"] == f"workspace_path: {json.dumps(str(worktree))}\n"
     assert captured["changed_files"] == ["src/file.py"]
     assert captured["cwd"] == str(worktree)
     assert captured["add_dirs"] == [str(worktree)]
     assert captured["replay_context"] == context.to_dict()
     assert mcp_contexts[0].ado_org == "org"
-    assert "org" in captured["ado_context_by_key"]["agent"]
+    from roundtable.context import render_ado_context_for_servers
+
+    assert captured["ado_context_by_key"] == {
+        "agent": render_ado_context_for_servers(
+            context.ado_identities, ["ado-work-items"], ("ado-work-items/wit_get_work_item",)
+        )
+    }

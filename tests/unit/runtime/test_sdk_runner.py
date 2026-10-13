@@ -32,6 +32,7 @@ from roundtable.runtime.agent_setup import NativeAgentFields
 def _agents(
     *keys: str,
     tool_policy: ToolPolicy | None = None,
+    reasoning_effort: str | None = None,
 ) -> dict[str, NativeAgentFields]:
     return {
         k: NativeAgentFields(
@@ -42,6 +43,7 @@ def _agents(
             tools=("read",),
             tool_policy=tool_policy,
             model="model-a",
+            reasoning_effort=reasoning_effort,
             mcp_servers={"ado": {"command": "x"}},
         )
         for k in keys
@@ -195,6 +197,23 @@ def test_config_map_wired_into_session_kwargs() -> None:
         "enable_skills": False,
         "custom_agents_local_only": True,
     }
+
+
+def test_reasoning_effort_is_wired_into_every_session_turn() -> None:
+    turns = [
+        TurnResult(session_id="s1", outcome=BackendOutcome.SUCCESS, events=[_msg("first")]),
+        TurnResult(session_id="s1", outcome=BackendOutcome.SUCCESS, events=[_msg("second")]),
+    ]
+    bridge = _FakeBridge(turns)
+    run = make_sdk_run_agent(bridge, _agents("reviewer", reasoning_effort="high"))
+
+    run(agent="reviewer", prompt="first", session_id="s1")
+    run(agent="reviewer", prompt="second", session_id="s1")
+
+    assert [call["session_kwargs"]["reasoning_effort"] for call in bridge.calls] == [
+        "high",
+        "high",
+    ]
 
 
 def test_declared_policy_gets_shell_safety_independent_of_agent_name() -> None:

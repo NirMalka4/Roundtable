@@ -33,7 +33,44 @@ properties:
     items:
       type: object
       additionalProperties: false
-      required: [id, title, dimension, severity, explanation, anchors, remediation]
+      required: [id, title, dimension, severity, explanation, anchors, evidence_sources, remediation]
+      allOf:
+        - if:
+            properties: {dimension: {const: DRY}}
+            required: [dimension]
+          then:
+            properties:
+              anchors:
+                contains:
+                  properties: {role: {const: duplicate-site}}
+                  required: [role]
+                minContains: 2
+        - if:
+            properties:
+              dimension:
+                enum: [PATTERN, STANDARDS]
+            required: [dimension]
+          then:
+            properties:
+              anchors:
+                contains:
+                  properties: {role: {const: pattern-to-follow}}
+                  required: [role]
+        - if:
+            properties: {dimension: {const: DOC-DRIFT}}
+            required: [dimension]
+          then:
+            properties:
+              anchors:
+                allOf:
+                  - contains:
+                      properties: {role: {const: contradicting-doc-line}}
+                      required: [role]
+                  - contains:
+                      properties:
+                        role:
+                          enum: [smell-site, definition]
+                      required: [role]
       properties:
         id:
           type: string
@@ -91,6 +128,36 @@ properties:
                   grounds the claim),                   `contradicting-doc-line` (the doc claim the change
                   now contradicts, for `DOC-DRIFT`). A `DOC-DRIFT` finding cites both
                   the doc line and the contradicting code.
+        evidence_sources:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: >-
+            Retention-safe provenance for the cited symptom and repository convention.
+            Keep the maintainability argument in `dimension`, `explanation`, and
+            `anchors`.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, basis, reference]
+            allOf:
+              - if:
+                  properties: {kind: {const: execution}}
+                  required: [kind]
+                then:
+                  properties: {basis: {const: executed}}
+                  required: [operation]
+                else:
+                  not: {required: [operation]}
+            properties:
+              kind:
+                type: string
+                enum: [repository_code, repository_test, repository_doc, execution, pull_request, history, work_item, wiki, dependency_graph, external_documentation]
+              basis: {type: string, enum: [inspected, retrieved, executed]}
+              reference: {type: string, minLength: 1, maxLength: 300}
+              startLine: {type: integer, minimum: 1}
+              endLine: {type: integer, minimum: 1}
+              operation: {type: string, enum: [test, coverage, build, typecheck]}
         remediation:
           type: object
           additionalProperties: false
@@ -179,6 +246,10 @@ examples:
             startLine: 12
             endLine: 20
             role: pattern-to-follow
+        evidence_sources:
+          - {kind: repository_code, basis: inspected, reference: src/Net/HttpClient.cs, startLine: 88, endLine: 104}
+          - {kind: repository_code, basis: inspected, reference: src/Queue/QueueClient.cs, startLine: 141, endLine: 157}
+          - {kind: repository_code, basis: inspected, reference: src/Throttle/ThrottlePolicy.cs, startLine: 12, endLine: 20}
         remediation:
           rationale: >-
             One RetryPolicy removes the two cited hand-maintained loops and gives backoff one
@@ -233,6 +304,8 @@ examples:
             startLine: 21
             endLine: 22
             role: pattern-to-follow
+        evidence_sources:
+          - {kind: repository_code, basis: inspected, reference: src/Net/HttpClient.cs, startLine: 21, endLine: 96}
         remediation:
           rationale: >-
             Naming the retry ceiling makes the loop follow the file's cited convention for

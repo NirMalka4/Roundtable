@@ -1,0 +1,62 @@
+# Authoritative Buddies per-finding evidence-source shape. It is inlined in every
+# reviewer schema because prompt composition does not expand arbitrary external $ref
+# targets.
+
+$schema: https://json-schema.org/draft/2020-12/schema
+title: Buddies shared evidence-source contract
+
+$defs:
+  evidence_sources:
+    type: array
+    minItems: 1
+    uniqueItems: true
+    means: >-
+      Retention-safe provenance for the facts used by this finding. It records where
+      evidence came from without replacing the reviewer's specialist proof fields.
+    items:
+      type: object
+      additionalProperties: false
+      required: [kind, basis, reference]
+      allOf:
+        - if:
+            properties: {kind: {const: execution}}
+            required: [kind]
+          then:
+            properties: {basis: {const: executed}}
+            required: [operation]
+          else:
+            not: {required: [operation]}
+      properties:
+        kind:
+          type: string
+          enum:
+            - repository_code
+            - repository_test
+            - repository_doc
+            - execution
+            - pull_request
+            - history
+            - work_item
+            - wiki
+            - dependency_graph
+            - external_documentation
+        basis:
+          type: string
+          enum: [inspected, retrieved, executed]
+        reference:
+          type: string
+          minLength: 1
+          maxLength: 300
+          means: >-
+            A safe locator: repository path, test selector, provider-neutral item id,
+            page name, dependency edge, or documentation identifier. Never a command,
+            credential, raw response, or unrestricted excerpt.
+        startLine:
+          type: integer
+          minimum: 1
+        endLine:
+          type: integer
+          minimum: 1
+        operation:
+          type: string
+          enum: [test, coverage, build, typecheck]

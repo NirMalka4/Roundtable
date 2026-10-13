@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Protocol
 
 
 @dataclass(frozen=True, order=True)
@@ -18,6 +18,45 @@ class ProviderId:
 
     def __str__(self) -> str:
         return self.value
+
+
+class RemoteGitAuthorization:
+    """One ephemeral HTTP authorization value for a remote Git operation.
+
+    The value deliberately has no dataclass/dictionary/pickle representation.
+    Only the Git process boundary should read :attr:`http_extra_header`.
+    """
+
+    __slots__ = ("_http_extra_header",)
+
+    def __init__(self, http_extra_header: str) -> None:
+        name, separator, value = http_extra_header.partition(":")
+        if (
+            not http_extra_header
+            or "\r" in http_extra_header
+            or "\n" in http_extra_header
+            or not separator
+            or name.strip().lower() != "authorization"
+            or not value.strip()
+        ):
+            raise ValueError("remote Git authorization must be one complete Authorization header")
+        self._http_extra_header = http_extra_header
+
+    @property
+    def http_extra_header(self) -> str:
+        return self._http_extra_header
+
+    def __repr__(self) -> str:
+        return "RemoteGitAuthorization(<redacted>)"
+
+    def __reduce__(self) -> str | tuple[Any, ...]:
+        raise TypeError("remote Git authorization is ephemeral and cannot be serialized")
+
+
+class RemoteGitAuthorizationResolver(Protocol):
+    """Resolve fresh authorization for one credential-free remote URL."""
+
+    def __call__(self, remote_url: str) -> RemoteGitAuthorization | None: ...
 
 
 def _extensions(value: Mapping[str, Any]) -> Mapping[str, Any]:

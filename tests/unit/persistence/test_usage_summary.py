@@ -64,6 +64,30 @@ def test_submission_status_and_corrections_are_reported_separately_from_tools() 
     assert row["toolCount"] == 0
 
 
+def test_requested_reasoning_effort_is_reported_per_agent_and_attempt() -> None:
+    detail = AttemptDetail(
+        attempt=1,
+        model="gpt-5.6-sol",
+        reasoning_effort="high",
+        outcome="submission_valid",
+    )
+    outcome = AgentRunOutcome(
+        agent="Judge",
+        response="{}",
+        valid=True,
+        gate="all",
+        attempts=1,
+        model="gpt-5.6-sol",
+        reasoning_effort="high",
+        attempts_detail=[detail],
+    )
+
+    row = _summary({"Judge": outcome})["perAgent"][0]
+
+    assert row["reasoningEffort"] == "high"
+    assert row["attemptsDetail"][0]["reasoningEffort"] == "high"
+
+
 def test_cost_rollup_sums_across_agents() -> None:
     outcomes = {
         "Analyst": AgentRunOutcome(

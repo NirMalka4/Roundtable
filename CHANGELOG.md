@@ -8,8 +8,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 release is a pull request that (1) bumps `__version__` in
 `roundtable/_version.py` and (2) promotes the **[Unreleased]** section below to
 a matching `## [vX.Y.Z]` heading. CI's coherence gate
-(`scripts/check_release_version.py`) fails the build if the two disagree. The
-version is authored in those two files and nowhere else.
+(`scripts/check_release_version.py`) fails the build if the two disagree. Package
+publication is a separate maintainer action. The version is authored in those
+two files and nowhere else.
 
 ### How to add an entry
 
@@ -37,12 +38,85 @@ its contents to the new version and leaves `[Unreleased]` empty for the next cyc
 ## [Unreleased]
 
 
+## [v4.9.4] - 2026-10-13
+
+### Fixed
+- Support large-repository reviews with streamed replay bundles, no fixed local bundle size or time limits, and visible preparation stages without pruning history.
+- Route retrospective bug-preventability and review-effectiveness requests to evaluation, including requests without upfront source/base commits or an explicit draft PR.
+- Uninstall the live Copilot marketplace without renaming its registered directory, avoiding Windows access-denied failures.
+
+## [v4.9.3] - 2026-10-13
+
+### Fixed
+- Update the live Copilot marketplace without renaming its registered directory, avoiding Windows access-denied failures while preserving verified rollback.
+
+## [v4.9.2] - 2026-10-12
+
+### Fixed
+- Repair private Azure DevOps acquisition by authenticating and freshly synchronizing complete managed clones before use, rejecting incomplete object closures, isolating offline local snapshots from repository-local checkout configuration, and staging evaluation refs atomically through guarded REST operations.
+
+## [v4.9.1] - 2026-10-12
+
+### Fixed
+- Make checkout bootstrap import its local package, remove bounded failed updater runtime directories, and clarify process-scoped dependency-index reuse after uninstall.
+
+## [v4.9.0] - 2026-10-12
+
+### Added
+- Register one live Roundtable Copilot plugin containing the review and evaluation-PR skills.
+
+### Changed
+- Update the managed runtime and plugin atomically, keep successful automatic updates silent, and migrate 4.6.x–4.8.x installations through checkout bootstrap.
+
+### Removed
+- Remove standalone review-skill install, status, custom-destination, refresh, and uninstall commands.
+
+### Fixed
+- Prevent recursive update locking and clean bounded legacy Roundtable and InspectorX skill artifacts during bootstrap or uninstall.
+
+## [v4.8.1] - 2026-10-11
+
+### Changed
+- Keep maintainer evaluation records out of the review skill's execution instructions.
+
+### Fixed
+- Wait for locked Windows launchers before replacing or restoring the managed runtime.
+- Restrict the review skill to explicit code reviews, frozen replays, and saved verdicts; exclude PR-comment triage and reviewer-feedback tasks.
+
+## [v4.8.0] - 2026-10-11
+
+### Added
+- Safely uninstall the managed user tool, its owned review skills and version pins; support older releases through checkout bootstrap.
+- Prepare updates automatically at startup, install after active commands finish, and synchronize installed review skills.
+- List published releases with short descriptions, pin a chosen version, or return to automatic latest updates.
+
+### Changed
+- Prefer configured-feed installation with explicit checkout fallback on Windows, Linux, and macOS, with actionable failure diagnostics and recovery.
+- Simplify README installation and update steps, linking advanced setup and recovery to the installation guide.
+
+## [v4.7.0] - 2026-10-08
+
+### Added
+- Record tool-backed evidence provenance through Buddies adjudication and retained review artifacts.
+- Let graph configurations select supported reasoning effort per agent and retain it in run traces and usage summaries.
+
+### Changed
+- Use the SQL-qualified role-diverse model and reasoning profile as the Buddies default.
+
+### Fixed
+- Treat agent runtime timeouts as terminal while preserving same-session recovery for invalid structured output.
+- Bind the installed review skill to its verified Roundtable runtime instead of the caller's default Python.
+
+## [v4.6.7] - 2026-10-05
+
+### Fixed
+- Pin reviews to captured Git commits and support safe delta-only follow-ups from completed saved sessions.
+
 ## [v4.6.6] - 2026-09-16
 
 ### Changed
 - Publish closed ADO summaries above severity-ordered findings, and keep adoption metadata only in the summary and latest-state label.
-- Document the exact Microsoft dependency index and separate Roundtable Azure Artifacts update source for bootstrap.
-- Validate a deterministic hosting-neutral README substitution for future public snapshots.
+- Separate dependency-index configuration from the Roundtable update source used by bootstrap.
 
 ### Fixed
 - Keep local usernames, branch names, and absolute artifact-root paths out of ADO footers by publishing resolvable privacy-safe session aliases.
@@ -382,12 +456,12 @@ its contents to the new version and leaves `[Unreleased]` empty for the next cyc
 
 ### Added
 
-- **First versioned release of Roundtable** — establishes SemVer
+- **First packaged release of Roundtable** — establishes SemVer
   versioning and this changelog as the per-version record.
-- **Versioned distribution model.** The version is authored in
+- **Feed-distribution model.** The version is authored in
   `roundtable/_version.py`; a release PR promotes this file's `[Unreleased]`
-  section to a versioned heading. The reviewed promotion PR is the release gate.
-- **`roundtable update`** installs and upgrades the tool from an explicitly
-  configured package index.
+  section to a versioned heading. Publication is a separate maintainer action.
+- **`roundtable update`** installs and upgrades the tool from a configured
+  package index (`pip index versions` for discovery, a single `--index-url` for install).
 - **`scripts/check_release_version.py`** — the coherence gate that keeps
   `_version.py` and the top CHANGELOG heading in lock-step.

@@ -18,6 +18,7 @@ import os
 import subprocess
 import urllib.parse
 
+from roundtable.providers import RemoteGitAuthorization
 from roundtable.settings import get_settings, resolve_ado_auth
 
 # Azure DevOps resource GUID — used to mint an AAD access token via the az CLI
@@ -115,3 +116,26 @@ def ado_auth_header() -> str | None:
         if bearer:
             return f"Bearer {bearer}"
     return None
+
+
+def resolve_ado_git_authorization(remote_url: str) -> RemoteGitAuthorization:
+    """Resolve a fresh ADO HTTP Authorization header for one HTTPS Git remote."""
+    parsed = urllib.parse.urlsplit(remote_url)
+    if (
+        parsed.scheme.lower() != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise RuntimeError("ADO Git acquisition requires a credential-free HTTPS repository URL")
+    ensure_allowed_ado_host(parsed.hostname)
+    header = ado_auth_header()
+    if not header:
+        raise RuntimeError(
+            "Private Azure DevOps Git acquisition requires credentials. Set "
+            "ROUNDTABLE_ADO_PAT (or AZURE_DEVOPS_PAT) with Code Read scope, or "
+            "sign in with 'az login', then retry."
+        )
+    return RemoteGitAuthorization(f"Authorization: {header}")

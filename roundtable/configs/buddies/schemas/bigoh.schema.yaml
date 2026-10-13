@@ -34,7 +34,19 @@ properties:
     items:
       type: object
       additionalProperties: false
-      required: [id, title, mechanism, baseline, optimized, anchors, severity, execution_relevance, remediation]
+      required: [id, title, mechanism, baseline, optimized, anchors, severity, execution_relevance, evidence_sources, remediation]
+      allOf:
+        - if:
+            properties:
+              execution_relevance:
+                not: {const: unverified}
+            required: [execution_relevance]
+          then:
+            properties:
+              anchors:
+                contains:
+                  properties: {role: {const: hot-caller}}
+                  required: [role]
       properties:
         id:
           type: string
@@ -69,6 +81,9 @@ properties:
         anchors:
           type: array
           minItems: 1
+          contains:
+            properties: {role: {const: cost}}
+            required: [role]
           description: >-
             A list of the code sites that ground this finding (the evidence a reader
             uses to verify the claim). One finding may cite several correlated sites.
@@ -131,6 +146,36 @@ properties:
             value is `unverified`, which the rubric already caps at `low`. When two
             contexts both reach the cost, choose the hotter one. Never guess a hotter
             value to raise severity, and never pick `cold` to avoid reporting.
+        evidence_sources:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: >-
+            Retention-safe provenance for this finding's facts. Keep the specialist
+            proof in the work models and anchors; use this list only to identify the
+            evidence channels that supplied those facts.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, basis, reference]
+            allOf:
+              - if:
+                  properties: {kind: {const: execution}}
+                  required: [kind]
+                then:
+                  properties: {basis: {const: executed}}
+                  required: [operation]
+                else:
+                  not: {required: [operation]}
+            properties:
+              kind:
+                type: string
+                enum: [repository_code, repository_test, repository_doc, execution, pull_request, history, work_item, wiki, dependency_graph, external_documentation]
+              basis: {type: string, enum: [inspected, retrieved, executed]}
+              reference: {type: string, minLength: 1, maxLength: 300}
+              startLine: {type: integer, minimum: 1}
+              endLine: {type: integer, minimum: 1}
+              operation: {type: string, enum: [test, coverage, build, typecheck]}
         remediation:
           type: object
           additionalProperties: false
@@ -236,6 +281,9 @@ examples:
             role: hot-caller
         severity: high
         execution_relevance: per-request
+        evidence_sources:
+          - {kind: repository_code, basis: inspected, reference: src/orders/reconcile.py, startLine: 139, endLine: 147}
+          - {kind: repository_code, basis: inspected, reference: src/webhooks/orders.py, startLine: 88, endLine: 88}
         remediation:
           rationale: >-
             Building one set changes repeated list membership from n scans of up to m ids
@@ -284,6 +332,9 @@ examples:
             role: hot-caller
         severity: medium
         execution_relevance: batch
+        evidence_sources:
+          - {kind: repository_code, basis: inspected, reference: src/search/reindex.py, startLine: 58, endLine: 66}
+          - {kind: repository_code, basis: inspected, reference: src/jobs/nightly.py, startLine: 24, endLine: 24}
         remediation:
           rationale: >-
             Moving the map load outside the loop would remove d repeated full-map builds and

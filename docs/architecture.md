@@ -40,7 +40,6 @@ flowchart TB
     GenericApp --> Persistence
     ReviewApp --> Inputs
     Inputs --> Providers
-    Inputs --> ADO
     Providers --> ADO
     ReviewApp --> Context
     Context --> Engine
@@ -123,12 +122,17 @@ sequenceDiagram
 2. Graph loading imports only the plugin module declared by that configuration.
    Registrations flow through `roundtable.plugins`; graph structure, predicates,
    tool policy, publishing policy, and fingerprints remain in `roundtable.graph`.
-3. `roundtable.inputs` resolves Git and Azure DevOps review identity, constructs
-   the exact source/base workspace, and captures replay state. Its compatibility
-   path still loads ADO PR metadata through `roundtable.ado_client`. Neutral
-   repository identities and provider registration live in
-   `roundtable.providers`; broader ADO publication, adoption, and evaluation
-   mechanics live in `roundtable.ado`.
+3. `roundtable.inputs` constructs the exact source/base workspace and captures
+   replay state in one of two acquisition modes. Local mode validates a clean
+   committed repository, imports its exact required commits through a file-only
+   profile into an isolated managed snapshot store keyed by local repository
+   identity, and performs no provider, authentication, or network work. Remote
+   mode accepts a provider URL and synchronizes a complete managed clone with
+   fresh provider authorization. Both modes verify the complete reachable
+   object closure before creating a network-disabled detached worktree owned by
+   the leased managed store. Neutral repository identities and narrow provider
+   capabilities live in `roundtable.providers`; ADO authentication,
+   publication, adoption, and evaluation mechanics live in `roundtable.ado`.
 4. `roundtable.context` builds the session header, deterministic enrichments,
    corpus injection, diff statistics, and optional hints. `roundtable.capabilities`
    inventories runtime tools; `roundtable.mcp` resolves and prewarms declared MCP
@@ -160,12 +164,26 @@ sequenceDiagram
 11. Publication is explicit. `roundtable.delivery` selects a projector and
     publisher; `roundtable.ado` owns PR checks, anchors, iterations, threads,
     labels, deduplication, and retraction. For a real ADO PR review, the ADO
-    adoption adapter separately persists the v1 record and applies its label.
+    adoption adapter separately persists scoped v2 records and applies a discovery
+    label, retaining strict v1 reading/encoding/retry compatibility.
     Publication embeds that record's metadata in the executive summary.
-12. Replay restores the recorded tool-visible repository and provider context or
-    fails. Evaluation reviews before mutation through the neutral
-    `roundtable.evaluation` ordering contract; its ADO adapter owns scratch refs,
-    draft PRs, REST calls, and cleanup.
+12. Replay prefers its recorded object bundle; its remote fallback rebuilds the
+    provider capability from recorded provider-neutral identity and uses the
+    same remote mode. Evaluation reviews before mutation through the neutral
+    `roundtable.evaluation` ordering contract. Its ADO adapter stages both
+    scratch refs through guarded REST operations, rolls back partial staging,
+    and owns draft PRs and namespace-guarded cleanup.
+
+Full PR capture pins both metadata commit IDs and their unique merge base. Remote
+cache reuse is always protected by a per-repository lease and mandatory
+authenticated fetch/prune; the cache is a transfer optimization, never stale
+fallback authority. Explicit incremental review compares a named completed
+review's source tree to the new source tree while retaining the original PR
+target separately. Baseline eligibility belongs to input composition, not engine
+scheduling. Saved scope flows unchanged through the shared context header, trace,
+replay, publication, and adoption records. ADO owns freshness checks,
+pair-matched iteration anchors, and saved-run comment ownership; there is no
+global baseline selector or aggregate full-PR verdict.
 
 ## Package responsibilities
 
@@ -179,28 +197,28 @@ sequenceDiagram
 | Generic core | `roundtable.graph` | `Configuration`, graph loading, schema validation, predicates, fingerprints, plugin loading, and graph policies. |
 | Generic core | `roundtable.grounding` | Opt-in schema-directed replacement of narrated excerpts with source facts. |
 | Generic core | `roundtable.persistence` | Atomic session artifacts, graph snapshots, prompt dumps, tool redaction, traces, and usage summaries. |
-| Generic core | `roundtable.providers` | Neutral repository, change-request, and revision identity contracts and registry. |
+| Generic core | `roundtable.providers` | Neutral repository, change-request, and revision identities plus a narrow ephemeral Git-authorization capability registry. |
 | Generic core | `roundtable.utils` | Low-level JSON extraction compatibility helpers. |
 | Generic core | `roundtable.validation` | Structured submission schemas, JSON Schema loading, diagnostics, gate registry, semantic pipeline, and retry feedback. |
-| Review boundary | `roundtable.adoption` | Neutral adoption records and provider contract, strict ADO v1 compatibility codec, JSONL query, and offline report. |
+| Review boundary | `roundtable.adoption` | Neutral adoption records and provider contract, strict ADO v1 compatibility and scoped v2 codecs, JSONL query, and offline report. |
 | Review domain | `roundtable.decision` | Verdict vocabulary, rendering, and process-exit mapping. |
 | Review domain | `roundtable.delivery` | Review-result projectors, reports, publisher/retraction contracts, registries, and compatibility Sink names. |
 | Boundary + compatibility | `roundtable.evaluation` | Neutral review-before-mutation evaluation contract plus compatibility exports for the ADO implementation. |
 | Review domain | `roundtable.extraction` | Typed review-domain result and finding extraction. |
 | Review domain | `roundtable.review` | End-to-end review transaction, review agent inputs, acceptance checks, and trace overlays. |
 | Review domain | `roundtable.types` | Shared severity, exploitability, and verdict vocabulary helpers. |
-| Adapter | `roundtable.ado` | Azure DevOps repository provider, publishing, adoption collection/recording, evaluation refs and drafts, and cleanup. |
+| Adapter | `roundtable.ado` | Azure DevOps repository provider, ephemeral Git authorization, publishing, adoption collection/recording, guarded REST evaluation refs and drafts, and cleanup. |
 | Adapter | `roundtable.ado_client` | Shared ADO authentication, host allow-listing, URL construction, and REST transport primitives. |
 | Bundle/config | `roundtable.bundle` | Bundle discovery, active paths, prompt roots, and Roundtable home migration. |
 | Bundle assets | `roundtable.configs` | Shipped Buddies and InspectorX graphs, prompts, schemas, gates, and plugin implementations. |
 | Infrastructure | `roundtable.capabilities` | Static and authenticated runtime/tool capability inventory. |
-| Infrastructure | `roundtable.inputs` | Git context, PR metadata, workspaces, repository detection, frozen replay capture, and restoration. |
+| Infrastructure | `roundtable.inputs` | Local committed and synchronized provider-remote workspaces, Git context, PR metadata, frozen replay capture, and restoration. |
 | Infrastructure | `roundtable.mcp` | Declarative MCP registry, bindings, tool inventory, ADO server selection, and prewarming. |
 | Infrastructure | `roundtable.records` | Derived repository/session indexes over persisted artifacts. |
 | Infrastructure | `roundtable.reporting` | Persisted-session loading, graph layout, tool-surface comparison, and self-contained HTML. |
 | Infrastructure | `roundtable.runtime` | Agent identity, branding, system-prompt loading, MCP needs, and runtime agent setup. |
 | Infrastructure | `roundtable.settings` | User/workspace settings, precedence, legacy environment aliases, and ADO auth selection. |
-| Packaged assets | `roundtable.skills` | Explicit-review skill content used by the skill lifecycle commands; this directory is package data rather than a Python facade. |
+| Plugin assets | `plugins/roundtable` | Authored Agent Plugins 1.0 manifest and the single-source skill bodies for `roundtable-review` and `roundtable-evaluation-pr`. |
 
 ## Root boundaries and guards
 
@@ -215,8 +233,9 @@ sequenceDiagram
 | `roundtable.result_access` | Normalizes live and persisted result shapes for consumers. |
 | `roundtable.simulation` | Registry for deterministic mock-output transforms. |
 | `roundtable.artifact_worker` | Isolated artifact-operation worker used by command delegation. |
-| `roundtable.review_skill` | Installation, status, and removal of the packaged explicit-review skill. |
-| `roundtable.updater`, `roundtable._update_helper` | Self-update orchestration and isolated replacement helper. |
+| `roundtable.review_skill_runtime` | Package-owned review planning and persisted-verdict briefing used by the explicit-review skill CLI commands. |
+| `roundtable.copilot_plugin` | Static plugin-tree validation, wheel extraction, stable marketplace materialization, and Copilot registration. |
+| `roundtable.updater`, `roundtable._update_helper`, `roundtable._update_support` | Feed/update orchestration, the isolated runtime-plus-plugin transaction, and its dependency-free state/locking primitives. |
 | `roundtable._version` | Single source for the package version consumed by build and runtime metadata. |
 | `roundtable.rebrand_guard` | Static guard against stale product naming. |
 

@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from roundtable import cli
+from roundtable.inputs.incremental import hint_fingerprint
 
 
 # ── parser defaults ─────────────────────────────────────────────────────────
@@ -76,3 +77,23 @@ def test_resolve_hint_args_missing_path_warns_and_drops(tmp_path: Path, capsys):
     hint, hint_src = cli._resolve_hint_args(args)
     assert (hint, hint_src) == (None, None)
     assert "--hint-path not found" in capsys.readouterr().err
+
+
+def test_unreadable_hint_is_dropped_before_freezing_review_settings(monkeypatch, capsys):
+    args = SimpleNamespace(hint="inline", hint_path="blocked.md")
+
+    def fingerprint(inline_hint, hint_path):
+        if hint_path:
+            raise PermissionError("blocked")
+        return hint_fingerprint(inline_hint, hint_path)
+
+    monkeypatch.setattr(cli, "hint_fingerprint", fingerprint)
+
+    settings = cli._baseline_review_settings(
+        args,
+        SimpleNamespace(params=[], max_attempts=3),
+    )
+
+    assert args.hint_path is None
+    assert settings["hintFingerprint"] == hint_fingerprint("inline", None)
+    assert "continuing without it" in capsys.readouterr().err

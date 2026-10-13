@@ -41,7 +41,7 @@ from typing import Any
 
 from roundtable.backend import Backend
 from roundtable.context import get_enricher
-from roundtable.graph import Configuration, GraphEntry
+from roundtable.graph import REASONING_EFFORTS, Configuration, GraphEntry
 
 from .agent_runner import DEFAULT_AGENT_TIMEOUT_S, AgentRunOutcome, run_agent_with_ovg
 from .inputs import AgentInputBuilder
@@ -183,7 +183,7 @@ def run_reducer_node(
 
 
 def _attempt_timeout_seconds(entry: GraphEntry) -> float:
-    """Wall-clock budget for one attempt, or the engine default when absent."""
+    """Hard deadline for one backend turn, or the engine default when absent."""
     if entry.timeout_seconds is None:
         return DEFAULT_AGENT_TIMEOUT_S
     return float(entry.timeout_seconds)
@@ -201,6 +201,7 @@ def run_llm_node(
         agent=entry.key,
         context=agent_input.context,
         model=entry.model or "",
+        reasoning_effort=entry.reasoning_effort,
         backend=ctx.backend,
         configuration=ctx.configuration,
         add_dirs=ctx.add_dirs,
@@ -327,6 +328,11 @@ def _validate_llm(entry: GraphEntry, _enrichers: frozenset[str]) -> list[str]:
         errors.append(f"{entry.key}: kind=llm but no prompt_path")
     if entry.code_fn:
         errors.append(f"{entry.key}: kind=llm must not declare a code_fn")
+    if entry.reasoning_effort and entry.reasoning_effort not in REASONING_EFFORTS:
+        errors.append(
+            f"{entry.key}: unsupported reasoning_effort {entry.reasoning_effort!r}; "
+            f"expected one of {sorted(REASONING_EFFORTS)}"
+        )
     return errors
 
 
@@ -343,6 +349,8 @@ def _validate_function_node(entry: GraphEntry, enrichers: frozenset[str]) -> lis
         errors.append(f"{entry.key}: kind={entry.kind} must not declare a prompt_path")
     if entry.model:
         errors.append(f"{entry.key}: kind={entry.kind} must not declare a model")
+    if entry.reasoning_effort:
+        errors.append(f"{entry.key}: kind={entry.kind} must not declare reasoning_effort")
     return errors
 
 
@@ -358,6 +366,8 @@ def _validate_map(entry: GraphEntry, _enrichers: frozenset[str]) -> list[str]:
         errors.append(f"{entry.key}: kind=map must not declare a prompt_path")
     if entry.model:
         errors.append(f"{entry.key}: kind=map must not declare a model")
+    if entry.reasoning_effort:
+        errors.append(f"{entry.key}: kind=map must not declare reasoning_effort")
     if entry.code_fn:
         errors.append(f"{entry.key}: kind=map must not declare a code_fn")
     return errors
@@ -371,6 +381,8 @@ def _validate_source(entry: GraphEntry, _enrichers: frozenset[str]) -> list[str]
         errors.append(f"{entry.key}: kind=source must not declare a prompt_path")
     if entry.model:
         errors.append(f"{entry.key}: kind=source must not declare a model")
+    if entry.reasoning_effort:
+        errors.append(f"{entry.key}: kind=source must not declare reasoning_effort")
     if entry.code_fn:
         errors.append(f"{entry.key}: kind=source must not declare a code_fn")
     return errors

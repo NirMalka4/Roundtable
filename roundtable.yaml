@@ -39,8 +39,9 @@
 # The updater discovers versions via `pip index versions --index-url <source>` and
 # installs via `pip install --index-url <source> roundtable==<vX.Y.Z>`.
 # Env override: ROUNDTABLE_UPDATE_SOURCE. No source is configured by default.
+# A lower-precedence user source may be persisted by bootstrap --ado-updates.
 # update:
-#   source: <operator-configured-simple-index-url>
+#   source: https://pkgs.dev.azure.com/contoso/ExampleProject/_packaging/ExampleFeed/pypi/simple/
 
 # Pull-request workspace checkout timeout in seconds (1..3600). The 600-second
 # default accommodates large repositories while keeping failures bounded.

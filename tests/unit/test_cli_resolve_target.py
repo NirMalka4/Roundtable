@@ -1,4 +1,4 @@
-"""Unit tests for cli._resolve_review_target — URL bootstrap + local mode."""
+"""CLI composition tests for URL-only remote and explicit local acquisition."""
 
 from __future__ import annotations
 
@@ -6,118 +6,143 @@ import argparse
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from roundtable import cli
+from roundtable.decision import EXIT_BAD_ARGS
+from roundtable.inputs import WorkspaceError
+from roundtable.providers import (
+    ChangeRequestIdentity,
+    ProviderId,
+    RepositoryIdentity,
+)
 
-_UNSET = object()
+PR_URL = "https://dev.azure.com/org/project/_git/repo/pullrequest/42"
+REPO_URL = "https://dev.azure.com/org/project/_git/repo"
 
 
-def _args(tmp_path: Path, *, pr: str | None, repo: object = _UNSET) -> argparse.Namespace:
-    repo_val = str(tmp_path) if repo is _UNSET else repo
-    return argparse.Namespace(repo=repo_val, pr=pr, artifacts_dir=None)
+def _args(*, pr: str | None, repo: str | None = None) -> argparse.Namespace:
+    return argparse.Namespace(repo=repo, pr=pr, artifacts_dir=None, base_branch=None)
 
 
-def _stub_common(monkeypatch) -> list:
-    """Stub the shared collaborators; return the workspaces build was asked for."""
-    monkeypatch.setattr(cli, "reconcile_orphans", lambda _s: [])
+def _change_request() -> ChangeRequestIdentity:
+    repository = RepositoryIdentity(
+        ProviderId("azure_devops"),
+        "dev.azure.com",
+        "org/project/repo",
+        "repo",
+        canonical_url=REPO_URL,
+        extensions={"organization": "org", "project": "project"},
+    )
+    return ChangeRequestIdentity(repository, "42", "42", canonical_url=PR_URL)
+
+
+def _stub_common(monkeypatch, tmp_path: Path) -> list:
+    monkeypatch.setattr(cli, "reconcile_orphans", lambda _settings: [])
     monkeypatch.setattr(cli, "get_settings", lambda: SimpleNamespace(workspace=object()))
     built: list = []
 
-    def _build(request, **kw):
+    def build(request, **_kwargs):
         built.append(request)
         return SimpleNamespace(
-            path=Path(kw["worktree_dir"]).parent,
-            mode="clone-worktree" if request.mode == "pr" else "local-checkout",
-            source_sha="s" * 40,
+            path=tmp_path / "managed-worktree",
+            mode="managed-snapshot",
+            source_sha="a" * 40,
             base_sha="b" * 40,
             cleanup=lambda: None,
         )
 
-    monkeypatch.setattr(cli, "build_review_workspace", _build)
+    monkeypatch.setattr(cli, "build_review_workspace", build)
     return built
 
 
-def test_resolve_pr_url_bootstraps_without_local_repo(monkeypatch, tmp_path: Path) -> None:
-    built = _stub_common(monkeypatch)
-    # No local clone at --repo, and the materialized workspace also fails detection
-    # → the PR fallback repo descriptor must be used.
-    monkeypatch.setattr(cli, "detect_repos", lambda _p: [])
-    pr = SimpleNamespace(pr_id=42, repo_name="Repo")
-    monkeypatch.setattr(cli, "parse_pr_reference", lambda ref, hint: pr)
+def test_resolve_pr_url_bootstraps_without_inspecting_a_local_repo(
+    monkeypatch, tmp_path: Path
+) -> None:
+    built = _stub_common(monkeypatch, tmp_path)
+    calls: list[str] = []
+    monkeypatch.setattr(cli, "detect_repos", lambda path: calls.append(path) or [])
+    pr = SimpleNamespace(
+        pr_id=42,
+        repo_name="repo",
+        org="org",
+        project="project",
+        host="dev.azure.com",
+    )
+    monkeypatch.setattr(
+        cli,
+        "_provider_pr_reference",
+        lambda *_args: (pr, _change_request()),
+    )
+    monkeypatch.setattr(cli, "get_git_authorization_resolver", lambda _provider: lambda _url: None)
     monkeypatch.setattr(
         cli,
         "fetch_pr_metadata",
         lambda _pr: SimpleNamespace(
             source_branch="feature",
             target_branch="main",
-            source_commit_sha="s" * 40,
-            target_commit_sha="t" * 40,
+            source_commit_sha="a" * 40,
+            target_commit_sha="b" * 40,
         ),
     )
-    monkeypatch.setattr(cli, "ado_clone_url", lambda _pr: "https://ado/Repo")
 
-    target = cli._resolve_review_target(
-        _args(tmp_path, pr="https://ado/_git/Repo/pullrequest/42"), tmp_path / "arts"
-    )
+    target = cli._resolve_review_target(_args(pr=PR_URL), tmp_path / "artifacts")
 
     assert target.pr is pr
-    assert target.metadata.source_branch == "feature"
-    assert target.repo.name == "Repo"  # fallback descriptor
-    assert built[0].mode == "pr"
-    assert built[0].source_sha == "s" * 40
-    assert built[0].base_sha == "t" * 40
+    assert built[0].mode == "remote"
+    assert built[0].repo_path is None
+    assert built[0].remote_url == REPO_URL
+    assert calls == [str(target.workspace.path)]
 
 
-def test_resolve_local_mode_reviews_in_place(monkeypatch, tmp_path: Path) -> None:
-    built = _stub_common(monkeypatch)
-    repo = SimpleNamespace(name="Local", branch="feat", remote_url="")
-    monkeypatch.setattr(cli, "detect_repos", lambda _p: [repo])
+def test_resolve_local_mode_builds_exact_local_request(monkeypatch, tmp_path: Path) -> None:
+    built = _stub_common(monkeypatch, tmp_path)
+    repository = SimpleNamespace(
+        name="Local",
+        branch="feat",
+        remote_url="https://github.com/example/repo.git",
+        root_path=str(tmp_path),
+    )
+    monkeypatch.setattr(cli, "detect_repos", lambda _path: [repository])
+    monkeypatch.setattr(cli, "_resolve_verify_base", lambda *_args: "main")
+    monkeypatch.setattr(cli, "resolve_target_ref", lambda *_args: "main")
+    results = iter(("a" * 40, "b" * 40))
+    monkeypatch.setattr(
+        cli, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout=next(results))
+    )
 
-    target = cli._resolve_review_target(_args(tmp_path, pr=None), tmp_path / "arts")
+    target = cli._resolve_review_target(
+        _args(pr=None, repo=str(tmp_path)),
+        tmp_path / "artifacts",
+    )
 
-    assert target.pr is None
-    assert target.repo is repo
-    assert target.label == "feat"
+    assert target.repo is repository
     assert built[0].mode == "local"
+    assert built[0].remote_url is None
+    assert built[0].repository is None
 
 
-def test_resolve_pr_url_without_repo_arg_bootstraps(monkeypatch, tmp_path: Path) -> None:
-    """`review --pr <url>` with no positional must not require a local checkout."""
-    built = _stub_common(monkeypatch)
-    calls: list = []
-    monkeypatch.setattr(cli, "detect_repos", lambda p: calls.append(p) or [])
-    pr = SimpleNamespace(pr_id=7, repo_name="Repo")
-    monkeypatch.setattr(cli, "parse_pr_reference", lambda ref, hint: pr)
-    monkeypatch.setattr(
-        cli,
-        "fetch_pr_metadata",
-        lambda _pr: SimpleNamespace(
-            source_branch="feature",
-            target_branch="main",
-            source_commit_sha="s" * 40,
-            target_commit_sha="t" * 40,
-        ),
-    )
-    monkeypatch.setattr(cli, "ado_clone_url", lambda _pr: "https://ado/Repo")
-
-    target = cli._resolve_review_target(
-        _args(tmp_path, pr="https://ado/_git/Repo/pullrequest/7", repo=None),
-        tmp_path / "arts",
-    )
-
-    assert target.pr is pr
-    assert built[0].mode == "pr"
-    # Only the materialized workspace is probed — never a pre-workspace local repo.
-    assert len(calls) == 1
-    assert "arts" in calls[0]
+def test_remote_review_rejects_a_positional_local_repo(tmp_path: Path) -> None:
+    with pytest.raises(WorkspaceError, match="cannot be combined"):
+        cli._resolve_review_target(
+            _args(pr=PR_URL, repo=str(tmp_path)),
+            tmp_path / "artifacts",
+        )
 
 
-def test_review_parser_repo_optional_with_pr_url() -> None:
-    args = cli.build_parser().parse_args(["review", "--pr", "https://ado/_git/Repo/pullrequest/1"])
-    assert args.repo is None
-    assert args.pr.endswith("/1")
+def test_review_and_inputs_parsers_default_local_path_but_remote_url_needs_none() -> None:
+    parser = cli.build_parser()
+    review = parser.parse_args(["review", "--pr", PR_URL])
+    inputs = parser.parse_args(["inputs", "--pr", PR_URL])
+    local_inputs = parser.parse_args(["inputs"])
+
+    assert review.repo is None
+    assert inputs.repo is None
+    assert local_inputs.repo is None
 
 
-def test_review_parser_repo_positional_still_accepted() -> None:
-    args = cli.build_parser().parse_args(["review", "some/repo"])
-    assert args.repo == "some/repo"
-    assert args.pr is None
+def test_numeric_pr_form_fails_provider_url_validation_before_preflight(capsys) -> None:
+    args = cli.build_parser().parse_args(["review", "--pr", "42"])
+
+    assert cli._cmd_review(args) == EXIT_BAD_ARGS
+    assert "unsupported provider pull-request URL" in capsys.readouterr().err

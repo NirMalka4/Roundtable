@@ -44,8 +44,16 @@ def test_tool_calls_collected_in_order() -> None:
     mapped = map_result_fields(events)
     assert mapped.tools_used == ["view", "grep", "view"]
     assert mapped.tool_call_count == 3
-    assert mapped.tool_calls[0] == {"name": "view", "args": {"path": "a"}}
-    assert mapped.tool_calls[2] == {"name": "view", "args": {"path": "b"}}
+    assert mapped.tool_calls[0] == {
+        "callRef": "call-001",
+        "name": "view",
+        "args": {"path": "a"},
+    }
+    assert mapped.tool_calls[2] == {
+        "callRef": "call-003",
+        "name": "view",
+        "args": {"path": "b"},
+    }
 
 
 def test_submission_transport_is_not_counted_as_an_ordinary_tool_or_payload() -> None:
@@ -60,7 +68,7 @@ def test_submission_transport_is_not_counted_as_an_ordinary_tool_or_payload() ->
     ]
     mapped = map_result_fields(events)
     assert mapped.tools_used == ["view"]
-    assert mapped.tool_calls == [{"name": "view", "args": {"path": "a"}}]
+    assert mapped.tool_calls == [{"callRef": "call-001", "name": "view", "args": {"path": "a"}}]
 
 
 def test_non_assistant_events_ignored() -> None:
@@ -109,8 +117,14 @@ def test_tool_call_outcome_joined_by_id() -> None:
         ),
     ]
     mapped = map_result_fields(events)
-    assert mapped.tool_calls[0] == {"name": "view", "args": {"path": "a"}, "ok": True}
+    assert mapped.tool_calls[0] == {
+        "callRef": "call-001",
+        "name": "view",
+        "args": {"path": "a"},
+        "ok": True,
+    }
     assert mapped.tool_calls[1] == {
+        "callRef": "call-002",
         "name": "ado-pr",
         "args": {"id": 2},
         "ok": False,
@@ -128,7 +142,11 @@ def test_tool_call_without_completion_has_no_outcome() -> None:
     # A request with no matching completion event keeps neither ok nor error.
     events = [_msg("t", [_tr("view", {"path": "a"}, "c1")])]
     mapped = map_result_fields(events)
-    assert mapped.tool_calls[0] == {"name": "view", "args": {"path": "a"}}
+    assert mapped.tool_calls[0] == {
+        "callRef": "call-001",
+        "name": "view",
+        "args": {"path": "a"},
+    }
 
 
 def test_successful_tool_call_carries_no_tool_error() -> None:

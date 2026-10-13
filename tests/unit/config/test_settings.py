@@ -223,6 +223,18 @@ def test_workspace_checkout_timeout_env_overrides_file_and_is_bounded(tmp_path):
         )
 
 
+def test_removed_repo_search_paths_key_is_an_ordinary_unknown_key(tmp_path, capsys):
+    _write(
+        tmp_path / "roundtable.yaml",
+        "workspace:\n  repo_search_paths:\n    - C:/old-clones\n",
+    )
+
+    settings = load_settings(start_dir=tmp_path, env={})
+
+    assert not hasattr(settings.workspace, "repo_search_paths")
+    assert "unknown key 'workspace.repo_search_paths' ignored" in capsys.readouterr().err
+
+
 # ── discovery ───────────────────────────────────────────────────────────────
 def test_discovery_finds_file_in_start_dir(tmp_path):
     cfg = _write(tmp_path / "roundtable.yaml", "mcp_npm_registry: gpt-x\n")

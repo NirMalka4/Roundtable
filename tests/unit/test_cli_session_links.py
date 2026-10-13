@@ -14,12 +14,52 @@ from types import SimpleNamespace
 import pytest
 
 from roundtable import cli
+from roundtable.settings import ReviewConfig
 
 
 def _persist(tmp_path: Path) -> SimpleNamespace:
     session = tmp_path / "session"
     session.mkdir()
     return SimpleNamespace(session_dir=session, report_path=session / "verdict.md")
+
+
+def _complete_session(path: Path) -> Path:
+    path.mkdir(parents=True)
+    (path / "trace.json").write_text('{"reviewComplete":true}', encoding="utf-8")
+    return path
+
+
+def _follow_up_args(**values) -> SimpleNamespace:
+    defaults = {
+        "repo": None,
+        "pr": None,
+        "config": None,
+        "simulate": False,
+        "session_reuse": True,
+        "max_attempts": None,
+        "concurrency": None,
+        "artifacts_dir": None,
+        "hint": None,
+        "hint_path": None,
+        "_backend_name": "copilot",
+        "_suppress_follow_up": False,
+    }
+    defaults.update(values)
+    return SimpleNamespace(**defaults)
+
+
+def _target(path: Path, *, replay=False) -> cli._ReviewTarget:
+    workspace = SimpleNamespace(path=path)
+    return cli._ReviewTarget(
+        workspace=workspace,
+        repo=SimpleNamespace(),
+        pr=None,
+        metadata=None,
+        label="review",
+        base_dir=path,
+        session_id="session",
+        replay_session=SimpleNamespace() if replay else None,
+    )
 
 
 def test_completion_links_the_artifacts_dir_verdict_and_report(tmp_path, monkeypatch, capsys):
@@ -74,6 +114,147 @@ def test_the_review_and_the_report_command_share_one_renderer(monkeypatch, tmp_p
     cli._print_session_links(_persist(tmp_path))
 
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("args", "subject", "target_argv"),
+    [
+        (
+            _follow_up_args(pr="https://dev.azure.com/contoso/project/_git/repo/pullrequest/42"),
+            {"targetBranch": "main"},
+            ["--pr", "https://dev.azure.com/contoso/project/_git/repo/pullrequest/42"],
+        ),
+        (
+            _follow_up_args(repo="C:\\src\\repo"),
+            {"targetBranch": "origin/main"},
+            [str(Path("C:\\src\\repo").resolve()), "--base-branch", "origin/main"],
+        ),
+    ],
+)
+def test_follow_up_command_covers_pr_url_and_local_branch(
+    monkeypatch, tmp_path, args, subject, target_argv
+):
+    artifacts = tmp_path / "artifacts"
+    session = _complete_session(
+        artifacts / "repo" / ("session_20261004115654_pr-42-feature_" + "a" * 32)
+    )
+    monkeypatch.setenv("ROUNDTABLE_ARTIFACTS_DIR", str(artifacts))
+    from roundtable.settings.workspace import reset_settings_cache
+
+    reset_settings_cache()
+    config = SimpleNamespace(name="buddies", root=tmp_path)
+    review_config = ReviewConfig(3, 2, artifacts, True, ())
+
+    argv = cli._follow_up_review_argv(
+        args, _target(tmp_path), review_config, config, session, subject
+    )
+
+    assert argv == [
+        "roundtable",
+        "review",
+        *target_argv,
+        "--since-review",
+        "repo/session_20261004115654_pr-42_" + "a" * 32,
+        "--config",
+        "buddies",
+    ]
+    reset_settings_cache()
+
+
+def test_default_local_follow_up_uses_original_repo_not_ephemeral_worktree(tmp_path):
+    original = tmp_path / "repo"
+    worktree = tmp_path / "managed-worktree"
+    target = _target(worktree)
+    target.repo.root_path = str(original)
+
+    assert cli._follow_up_target_args(
+        _follow_up_args(),
+        target,
+        {"targetBranch": "main"},
+    ) == [str(original.resolve()), "--base-branch", "main"]
+
+
+def test_follow_up_command_preserves_explicit_baseline_settings(tmp_path):
+    artifacts = tmp_path / "custom artifacts"
+    session = _complete_session(artifacts / "repo" / "session_custom")
+    args = _follow_up_args(
+        repo=str(tmp_path),
+        config=str(tmp_path / "bundle"),
+        session_reuse=False,
+        max_attempts=5,
+        concurrency=4,
+        artifacts_dir=str(artifacts),
+        hint="focus on authorization",
+        hint_path=str(tmp_path / "design.md"),
+        _backend_name="mock",
+    )
+    config = SimpleNamespace(name="custom", root=tmp_path / "bundle")
+
+    argv = cli._follow_up_review_argv(
+        args,
+        _target(tmp_path),
+        ReviewConfig(5, 4, artifacts, False, ()),
+        config,
+        session,
+        {"targetBranch": "main"},
+    )
+
+    assert argv == [
+        "roundtable",
+        "review",
+        str(tmp_path.resolve()),
+        "--base-branch",
+        "main",
+        "--since-review",
+        str(session.resolve()),
+        "--config",
+        str(tmp_path / "bundle"),
+        "--backend",
+        "mock",
+        "--no-session-reuse",
+        "--max-attempts",
+        "5",
+        "--concurrency",
+        "4",
+        "--artifacts-dir",
+        str(artifacts),
+        "--hint",
+        "focus on authorization",
+        "--hint-path",
+        str(tmp_path / "design.md"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("args", "replay", "complete"),
+    [
+        (_follow_up_args(simulate=True), False, True),
+        (_follow_up_args(_suppress_follow_up=True), False, True),
+        (_follow_up_args(), True, True),
+        (_follow_up_args(), False, False),
+    ],
+)
+def test_follow_up_command_is_only_offered_for_complete_fresh_reviews(
+    tmp_path, args, replay, complete
+):
+    artifacts = tmp_path / "artifacts"
+    session = artifacts / "repo" / "session"
+    if complete:
+        _complete_session(session)
+    else:
+        session.mkdir(parents=True)
+    config = SimpleNamespace(name="buddies", root=tmp_path)
+
+    argv = cli._follow_up_review_argv(
+        args,
+        _target(tmp_path, replay=replay),
+        ReviewConfig(3, 2, artifacts, True, ()),
+        config,
+        session,
+        {"targetBranch": "main"},
+    )
+
+    assert argv is None
 
 
 def test_report_help_warns_that_generated_content_must_be_redacted():

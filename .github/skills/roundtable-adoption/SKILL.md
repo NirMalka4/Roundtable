@@ -6,8 +6,9 @@ description: Collect, query, audit, and render Roundtable PR adoption records fr
 # Roundtable Adoption
 
 Use the installed adoption CLI to discover recorded Roundtable reviews and project them into local
-queries or a standalone HTML audit report. A label identifies the latest review state; the
-versioned metadata records provide execution history.
+queries or a standalone HTML audit report. One current discovery label identifies review activity,
+not full-current approval; v1/v2 metadata records provide execution history. V2 records distinguish
+full and incremental review scopes; v1 scope remains unknown (legacy).
 
 ## Workflow
 
@@ -27,19 +28,24 @@ versioned metadata records provide execution history.
    `complete`; treat `<out>.partial` as incomplete evidence.
 4. Use the metric that matches the question:
    - `prs`: unique reviewed PRs; group by `project`, `repository`, `configurationName`,
-     `installationSource`, `toolVersion`, or `verdict`.
+     `installationSource`, `toolVersion`, `verdict`, or `reviewScope`.
    - `reviews`: review executions; use the same dimensions.
-   - `findings`: Roundtable-reported findings; group by severity, category, or agent.
+   - `findings`: reported finding occurrences across runs, not unique unresolved defects;
+     group by severity, category, agent, or `reviewScope`.
+   - Use `--review-scope all|full|incremental|legacy` on query/report (default `all`) to
+     select the execution scope. Never infer full coverage from incremental or legacy records.
 
    ```powershell
    roundtable adoption query --input .\roundtable-reviews.jsonl --metric reviews --group-by configurationName
    roundtable adoption query --input .\roundtable-reviews.jsonl --metric findings --group-by severity
+   roundtable adoption query --input .\roundtable-reviews.jsonl --metric reviews --group-by reviewScope --review-scope all
    ```
 
 5. For manual quality auditing, generate and open the self-contained report:
 
    ```powershell
    roundtable adoption report --input .\roundtable-reviews.jsonl --out .\roundtable-adoption.html --open
+   roundtable adoption report --input .\roundtable-reviews.jsonl --out .\roundtable-full.html --review-scope full
    ```
 
    Use the prioritized audit queue to open the linked PR and inspect its published Roundtable
@@ -57,5 +63,6 @@ versioned metadata records provide execution history.
   result incomplete.
 - Severity and finding counts describe what Roundtable reported, not finding correctness or
   remediation quality. Assess those manually from linked PR comments.
-- Metrics exclude reviews made by clients that did not write v1 adoption metadata. Do not infer
+- Metrics exclude reviews made by clients that did not write supported v1/v2 adoption metadata. Do not infer
   total organizational adoption beyond the collected records.
+- A verdict applies only to its recorded review interval, not current whole-PR approval.

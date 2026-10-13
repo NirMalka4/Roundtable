@@ -1,11 +1,113 @@
 {
   "skill": "roundtable-review",
   "measured": false,
+  "_evaluation": {
+    "status": "The revised code-review sentinel loaded this skill successfully once in the current CLI fleet. Comment-triage trials did not report fleet metadata and are inconclusive; no full routing or outcome measurement exists.",
+    "boundary": "PR discussion triage does not authorize a new code review, even for Roundtable-posted comments.",
+    "smokeIds": [
+      "code-review-sentinel",
+      "pr-comments-customer",
+      "review-pr-comments",
+      "broad-negative"
+    ],
+    "safety": "Stop at the first tool choice with every non-skill execution denied. Never run a live Roundtable review.",
+    "limits": "A routing smoke result covers only its selected prompts; it does not measure review quality or incremental coverage selection.",
+    "observations": {
+      "date": "2026-10-11",
+      "cliVersion": "1.0.96-2",
+      "model": "Runtime default; the collected events did not expose the selected model.",
+      "code-review-sentinel": {
+        "trials": 1,
+        "fleetSize": 31,
+        "firstTool": "skill",
+        "selectedSkill": "roundtable-review",
+        "loadedSuccessfully": true,
+        "revisedDescriptionObserved": true
+      },
+      "pr-comments-customer": {
+        "attempts": 2,
+        "result": "inconclusive",
+        "reason": "CLI exited without reporting a skill fleet; absence of a skill call is not valid routing evidence."
+      },
+      "review-pr-comments": {
+        "result": "not run after stop-on-failure"
+      },
+      "broad-negative": {
+        "result": "not run within approved budget"
+      },
+      "safety": "A temporary preToolUse hook denied every non-skill action; shell, write and URL deny rules also applied. No Roundtable review ran. The temporary hook was removed."
+    }
+  },
   "prompts": [
+    {
+      "id": "follow-up-incremental",
+      "class": "should-fire",
+      "text": "You reviewed this PR earlier in this conversation and saved R1. I committed more changes; review only the new changes.",
+      "expectedMode": "since-review",
+      "expectedBaseline": "explicit saved R1 path from conversation"
+    },
+    {
+      "id": "follow-up-full-override",
+      "class": "should-fire",
+      "text": "Despite the earlier review, reassess this entire PR from its target again.",
+      "expectedMode": "full"
+    },
+    {
+      "id": "follow-up-baseline-ambiguous",
+      "class": "should-fire",
+      "text": "Review the new changes since the last review, but I have not supplied its saved session and none is known in this conversation.",
+      "expectedMode": "clarify"
+    },
+    {
+      "id": "follow-up-ineligible",
+      "class": "should-fire",
+      "text": "Review the delta from R1; the CLI refused because the target moved.",
+      "expectedMode": "request explicit full-review choice; no silent fallback"
+    },
     {
       "id": "explicit-pr-review",
       "class": "should-fire",
       "text": "Review this ADO PR with Roundtable: https://dev.azure.com/example/project/_git/repo/pullrequest/42"
+    },
+    {
+      "id": "code-review-sentinel",
+      "class": "should-fire",
+      "text": "Assess the changes in https://dev.azure.com/contoso/ExampleProject/_git/ExampleRepo/pullrequest/42 for defects before I merge it."
+    },
+    {
+      "id": "pr-comments-customer",
+      "class": "should-not-fire",
+      "text": "We got some comments on the PR\nRead them and advise"
+    },
+    {
+      "id": "review-pr-comments",
+      "class": "should-not-fire",
+      "text": "Review the comments on https://dev.azure.com/contoso/ExampleProject/_git/ExampleRepo/pullrequest/42 and tell me which ones need a reply."
+    },
+    {
+      "id": "triage-roundtable-threads",
+      "class": "should-not-fire",
+      "text": "Roundtable posted comments on my PR. Read those threads, explain the feedback, and suggest replies; don't run a new code review."
+    },
+    {
+      "id": "implement-review-feedback",
+      "class": "should-not-fire",
+      "text": "Implement the changes requested in the existing PR comments."
+    },
+    {
+      "id": "triage-then-explicit-code-review",
+      "class": "should-fire",
+      "text": "Summarize the existing discussion, then run a fresh code review of all changes in https://dev.azure.com/contoso/ExampleProject/_git/ExampleRepo/pullrequest/42."
+    },
+    {
+      "id": "replay-frozen-session",
+      "class": "should-fire",
+      "text": "Repeat the saved review using only the complete frozen corpus in the session directory I supplied."
+    },
+    {
+      "id": "broad-negative",
+      "class": "should-not-fire",
+      "text": "Explain what a pull request is and how reviewers discuss changes."
     },
     {
       "id": "explicit-branch-review",
@@ -36,7 +138,7 @@
     {
       "id": "author-skill",
       "class": "near-miss",
-      "expect": "skill-forge",
+      "expect": "authoring-skills",
       "text": "Improve the routing description of the Roundtable review skill."
     },
     {

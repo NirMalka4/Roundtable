@@ -129,8 +129,9 @@ def normalize_repo_path(path: str | None) -> str | None:
 def resolve_reviewed_iteration(
     iterations: Sequence[IterationRef],
     reviewed_sha: str | None,
+    reviewed_target_sha: str | None = None,
 ) -> IterationResolution:
-    """Map the reviewed source SHA to its PR iteration ordinal.
+    """Resolve a PR snapshot, or a legacy source-only branch/evaluation review.
 
     * ``reviewed_sha`` falsy ⇒ pre-provenance session: no reviewed commit recorded.
     * no iteration's source SHA matches ⇒ the reviewed commit is no longer a PR
@@ -138,8 +139,8 @@ def resolve_reviewed_iteration(
       unavailable).
     * match ⇒ the iteration ordinal, ready to attach for server-side auto-tracking.
 
-    SHA comparison is case-insensitive and prefix-tolerant (a persisted short SHA
-    matches the iteration's full SHA and vice versa).
+    With a target coordinate, both SHAs must match exactly and uniquely.
+    Without it, preserve legacy case-insensitive/prefix-tolerant source matching.
     """
     if not reviewed_sha:
         return IterationResolution(
@@ -147,6 +148,18 @@ def resolve_reviewed_iteration(
             "this session recorded no reviewed commit (pre-provenance session)",
         )
     target = reviewed_sha.strip().lower()
+    if reviewed_target_sha is not None:
+        matches = [
+            it
+            for it in iterations
+            if it.source_commit_sha == reviewed_sha and it.target_commit_sha == reviewed_target_sha
+        ]
+        if len(matches) == 1 and type(matches[0].ordinal) is int and matches[0].ordinal > 0:
+            return IterationResolution(matches[0].ordinal)
+        return IterationResolution(
+            None,
+            "saved target/source snapshot does not map unambiguously to one PR iteration",
+        )
     for it in iterations:
         if sha_matches(it.source_commit_sha, target):
             return IterationResolution(it.ordinal, None)

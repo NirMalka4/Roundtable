@@ -61,9 +61,36 @@ def test_parse_iterations_skips_incomplete_entries():
     assert parse_iterations(body) == [IterationRef(ordinal=1, source_commit_sha="a" * 40)]
 
 
+@pytest.mark.parametrize(
+    "ordinal,source", [(True, "a" * 40), (0, "a" * 40), (-1, "a" * 40), (1, 123)]
+)
+def test_parse_iterations_rejects_invalid_coordinates(ordinal, source):
+    body = json.dumps({"value": [{"id": ordinal, "sourceRefCommit": {"commitId": source}}]})
+    assert parse_iterations(body) == []
+
+
 def test_parse_iterations_empty():
     assert parse_iterations(json.dumps({"value": []})) == []
     assert parse_iterations(json.dumps({})) == []
+
+
+def test_parse_iterations_retains_optional_target_coordinate():
+    body = json.dumps(
+        {
+            "value": [
+                {
+                    "id": 1,
+                    "sourceRefCommit": {"commitId": "a" * 40},
+                    "targetRefCommit": {"commitId": "b" * 40},
+                },
+                {"id": 2, "sourceRefCommit": {"commitId": "a" * 40}},
+            ]
+        }
+    )
+    assert parse_iterations(body) == [
+        IterationRef(1, "a" * 40, "b" * 40),
+        IterationRef(2, "a" * 40),
+    ]
 
 
 # ── fetch (URL + auth shape via fake transport) ──────────────────────────────

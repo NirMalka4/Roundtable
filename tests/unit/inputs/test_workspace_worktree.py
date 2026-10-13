@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from roundtable.inputs._gitexec import GitResult
+from roundtable.inputs.workspace import ensure_commits
 from roundtable.inputs.workspace import worktree as worktree_module
 from roundtable.inputs.workspace.worktree import (
     WorktreeError,
@@ -97,19 +98,25 @@ def test_checkout_timeout_is_propagated_and_recovers_registration(
 
     def run_git(args, cwd, *, timeout=30.0, check=True):
         calls.append((list(args), timeout, check))
-        if args[:2] == ["cat-file", "-e"]:
-            return GitResult("", "", 0)
+        if args[:2] == ["cat-file", "-t"]:
+            return GitResult("commit\n", "", 0)
         if args[:2] == ["worktree", "add"]:
             raise subprocess.TimeoutExpired(["git", *args], timeout)
         return GitResult("", "", 0)
 
     monkeypatch.setattr(worktree_module, "run_git", run_git)
 
-    with pytest.raises(WorktreeError, match="timed out after 900 seconds"):
+    with pytest.raises(WorktreeError):
         add_detached_worktree(clone, "a" * 40, worktree, timeout_seconds=900)
 
+    assert calls[1][0][:2] == ["worktree", "add"]
     assert calls[1][1] == 900
-    assert calls[2][0][:3] == ["worktree", "remove", "--force"]
+    assert calls[2][0] == [
+        "worktree",
+        "remove",
+        "--force",
+        str(worktree),
+    ]
     assert calls[3][0] == ["worktree", "prune"]
 
 
@@ -204,3 +211,92 @@ def test_link_node_modules_never_clobbers_existing(tmp_path: Path) -> None:
         assert not (existing / "marker.txt").exists()  # clone's was NOT linked over it
     finally:
         handle.cleanup()
+
+
+def test_ensure_commits_present_objects_need_no_remote(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    base, source = _make_clone_with_two_commits(repo)
+    additional = _add_commit(repo, "baseline.txt", "baseline\n")
+    commands = []
+    real_run = worktree_module.run_git
+
+    def prohibit_fetch(args, cwd, **kwargs):
+        commands.append(args)
+        assert args[0] != "fetch", "present commits must not require a remote"
+        return real_run(args, cwd, **kwargs)
+
+    monkeypatch.setattr(worktree_module, "run_git", prohibit_fetch)
+    ensure_commits(repo, iter((source, base, additional, base)))
+    assert _git(repo, "show", f"{base}:f.txt") == "v1\n"
+    assert _git(repo, "show", f"{source}:f.txt") == "v2\n"
+    assert _git(repo, "show", f"{additional}:baseline.txt") == "baseline\n"
+    assert _git(repo, "remote") == ""
+    assert commands == [
+        ["cat-file", "-t", source],
+        ["cat-file", "-t", base],
+        ["cat-file", "-t", additional],
+    ]
+
+
+def test_ensure_commits_never_fetches_missing_objects(tmp_path: Path, monkeypatch) -> None:
+    remote = tmp_path / "remote"
+    base, source = _make_clone_with_two_commits(remote)
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "--no-local", str(remote), str(clone))
+    target = _add_commit(remote, "target.txt", "target\n")
+    with pytest.raises(RuntimeError):
+        _git(clone, "cat-file", "-e", target)
+    real_run = worktree_module.run_git
+
+    def prohibit_fetch(args, cwd, **kwargs):
+        assert args[0] != "fetch", "the worktree layer must stay local-only"
+        return real_run(args, cwd, **kwargs)
+
+    monkeypatch.setattr(worktree_module, "run_git", prohibit_fetch)
+    with pytest.raises(WorktreeError, match=target):
+        ensure_commits(clone, (source, base, target))
+
+
+def test_ensure_commits_successful_fetch_without_object_fails(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    _base, source = _make_clone_with_two_commits(repo)
+    missing = "0" * 40
+    real_run = worktree_module.run_git
+
+    def empty_success(args, cwd, **kwargs):
+        if args[0] == "fetch":
+            return GitResult("", "", 0)
+        return real_run(args, cwd, **kwargs)
+
+    monkeypatch.setattr(worktree_module, "run_git", empty_success)
+    with pytest.raises(WorktreeError):
+        ensure_commits(repo, (source, missing))
+    assert _git(repo, "rev-parse", "HEAD").strip() == source
+    with pytest.raises(RuntimeError):
+        _git(repo, "cat-file", "-e", missing)
+
+
+@pytest.mark.parametrize("invalid", ["", "HEAD", "abc1234", "g" * 40, "A" * 40])
+def test_ensure_commits_validates_all_ids_before_git(
+    tmp_path: Path, monkeypatch, invalid: str
+) -> None:
+    def unexpected_git(*args, **kwargs):
+        pytest.fail("invalid commit IDs must fail before Git or network access")
+
+    monkeypatch.setattr(worktree_module, "run_git", unexpected_git)
+    with pytest.raises(ValueError):
+        ensure_commits(tmp_path, ("a" * 40, invalid))
+
+
+@pytest.mark.parametrize("object_kind", ["tree", "blob", "tag"])
+def test_ensure_commits_rejects_non_commit_objects(tmp_path: Path, object_kind: str) -> None:
+    repo = tmp_path / "repo"
+    _make_clone_with_two_commits(repo)
+    if object_kind == "tag":
+        _git(repo, "tag", "-a", "annotated", "-m", "tag object")
+        sha = _git(repo, "rev-parse", "annotated").strip()
+    else:
+        ref = "HEAD^{tree}" if object_kind == "tree" else "HEAD:f.txt"
+        sha = _git(repo, "rev-parse", ref).strip()
+    with pytest.raises(WorktreeError):
+        ensure_commits(repo, (sha,))

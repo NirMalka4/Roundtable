@@ -2,7 +2,7 @@
 
 For ``--pr`` / URL reviews the reviewed revision is *not* the clone's current
 checkout, so we materialize the exact source SHA in a linked, detached worktree
-(``git worktree add --detach <sha>``) under the session's artifact directory. The
+(``git worktree add --detach <sha>``) under Roundtable's managed worktree root. The
 agents' ``--add-dir`` / ``cwd`` then point at files that match the diff exactly.
 
 Teardown is **never** ``rm -rf``: a worktree shares the clone's object store and
@@ -16,10 +16,13 @@ from __future__ import annotations
 import contextlib
 import os
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .._gitexec import GitError, run_git
+from roundtable.types import require_commit_id
+
+from .._gitexec import GitError, GitProfile, run_git
 
 DEFAULT_CHECKOUT_TIMEOUT_SECONDS = 600.0
 
@@ -58,20 +61,63 @@ class WorktreeHandle:
             run_git(["worktree", "prune"], str(self.clone_path), timeout=30.0, check=False)
 
 
-def _ensure_sha_present(clone_path: Path, source_sha: str) -> None:
-    """Fetch ``source_sha`` into ``clone_path`` if the object isn't already there."""
-    have = run_git(["cat-file", "-e", f"{source_sha}^{{commit}}"], str(clone_path), check=False)
-    if have.ok:
+def ensure_commits(repo: Path, shas: Iterable[str]) -> None:
+    """Verify that every exact commit object is already present locally.
+
+    Acquisition belongs to the clone-cache synchronization layer. Worktree
+    materialization must never perform a fallback fetch.
+    """
+    required = tuple(dict.fromkeys(require_commit_id(sha) for sha in shas))
+
+    def present(sha: str) -> bool:
+        result = run_git(["cat-file", "-t", sha], str(repo), check=False)
+        return result.ok and result.stdout.strip() == "commit"
+
+    missing = [sha for sha in required if not present(sha)]
+    if missing:
+        raise WorktreeError(f"commit object(s) {', '.join(missing)} not present in {repo}")
+
+
+def ensure_complete_object_closure(repo: Path, shas: Iterable[str]) -> None:
+    """Verify that every object reachable from the required commits is local.
+
+    ``--quiet`` suppresses present objects while ``--missing=print`` still emits
+    missing object IDs. The ordinary read profile disables every transport, so a
+    promisor repository cannot hydrate objects while this check runs.
+    """
+    required = tuple(dict.fromkeys(require_commit_id(sha) for sha in shas))
+    ensure_commits(repo, required)
+    if not required:
         return
-    fetched = run_git(["fetch", "origin", source_sha], str(clone_path), timeout=300.0, check=False)
-    if fetched.ok:
-        return
-    # Some servers reject fetch-by-SHA; fall back to a full fetch of all refs.
-    run_git(["fetch", "origin"], str(clone_path), timeout=300.0, check=False)
-    verify = run_git(["cat-file", "-e", f"{source_sha}^{{commit}}"], str(clone_path), check=False)
-    if not verify.ok:
+    verified = run_git(
+        [
+            "rev-list",
+            "--objects",
+            "--missing=print",
+            "--quiet",
+            *required,
+            "--",
+        ],
+        str(repo),
+        check=False,
+        profile=GitProfile.READ,
+    )
+    if not verified.ok:
+        detail = verified.stderr.strip() or f"git exited with status {verified.returncode}"
+        raise WorktreeError(f"could not verify reachable object closure in {repo}: {detail}")
+    missing = tuple(
+        dict.fromkeys(
+            line[1:].split(maxsplit=1)[0]
+            for line in verified.stdout.splitlines()
+            if line.startswith("?") and line[1:].strip()
+        )
+    )
+    if missing:
+        shown = ", ".join(missing[:8])
+        remainder = len(missing) - 8
+        suffix = f" (and {remainder} more)" if remainder > 0 else ""
         raise WorktreeError(
-            f"commit {source_sha} not present in {clone_path} and could not be fetched from origin"
+            f"reachable object closure in {repo} is incomplete; missing object(s): {shown}{suffix}"
         )
 
 
@@ -96,12 +142,12 @@ def add_detached_worktree(
 ) -> WorktreeHandle:
     """Create a detached worktree of ``source_sha`` at ``worktree_path``.
 
-    Fetches the commit first if absent. The parent directory is created; the
+    The commit must already be present. The parent directory is created; the
     worktree path itself must not already exist (git refuses a non-empty target).
     """
     clone_path = Path(clone_path)
     worktree_path = Path(worktree_path)
-    _ensure_sha_present(clone_path, source_sha)
+    ensure_commits(clone_path, (source_sha,))
     worktree_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         run_git(
@@ -119,6 +165,12 @@ def add_detached_worktree(
         raise WorktreeError(
             f"git worktree add failed for {source_sha} at {worktree_path}: {detail}"
         ) from err
+    actual = run_git(["rev-parse", "HEAD^{commit}"], str(worktree_path)).stdout.strip()
+    if actual != source_sha:
+        _recover_failed_add(clone_path, worktree_path)
+        raise WorktreeError(
+            f"managed snapshot HEAD mismatch: expected {source_sha}, found {actual}"
+        )
     return WorktreeHandle(clone_path=clone_path, path=worktree_path, source_sha=source_sha)
 
 

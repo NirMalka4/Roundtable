@@ -41,7 +41,7 @@ properties:
     items:
       type: object
       additionalProperties: false
-      required: [id, title, severity, anchors, reasoning, evidence, remediation]
+      required: [id, title, severity, anchors, reasoning, evidence, evidence_sources, remediation]
       properties:
         id:
           type: string
@@ -61,6 +61,11 @@ properties:
         anchors:
           type: array
           minItems: 1
+          contains:
+            properties:
+              role:
+                enum: [untested-path, weak-test]
+            required: [role]
           description: >-
             One or more `path:line_start-line_end`, each role-tagged so the reader
             knows what it proves: `untested-path` (the risk site in production code),
@@ -99,8 +104,39 @@ properties:
             drafted (unrun) test is ALWAYS `inferred`. Claim `measured` only when a
             successful test/coverage command in this reviewer attempt backs it. The
             engine rejects an unbacked `measured` value and requires `inferred`.
-            Telemetry is attempt-wide, not finding-specific: one successful run permits
-            the tag but does not prove every finding was individually measured.
+            The matching execution source is bound to this finding, not to the reviewer
+            attempt as a whole.
+        evidence_sources:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: >-
+            Retention-safe provenance for this gap. Repository records identify the
+            inspected production/test locations; an execution record identifies the
+            exact existing test, coverage, build, or type-check target used for a
+            `measured` finding.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, basis, reference]
+            allOf:
+              - if:
+                  properties: {kind: {const: execution}}
+                  required: [kind]
+                then:
+                  properties: {basis: {const: executed}}
+                  required: [operation]
+                else:
+                  not: {required: [operation]}
+            properties:
+              kind:
+                type: string
+                enum: [repository_code, repository_test, repository_doc, execution, pull_request, history, work_item, wiki, dependency_graph, external_documentation]
+              basis: {type: string, enum: [inspected, retrieved, executed]}
+              reference: {type: string, minLength: 1, maxLength: 300}
+              startLine: {type: integer, minimum: 1}
+              endLine: {type: integer, minimum: 1}
+              operation: {type: string, enum: [test, coverage, build, typecheck]}
         remediation:
           type: object
           additionalProperties: false
@@ -183,6 +219,9 @@ examples:
           fail. Impact: high; Likelihood: med; Safety net: none -> matrix High, no discount.
           Confidence: high.
         evidence: inferred
+        evidence_sources:
+          - {kind: repository_code, basis: inspected, reference: src/auth/TokenValidator.cs, startLine: 42, endLine: 57}
+          - {kind: repository_test, basis: inspected, reference: test/auth/TokenValidatorTests.cs, startLine: 20, endLine: 34}
         remediation:
           rationale: >-
             This test drives the uncovered expired-token branch and asserts the externally

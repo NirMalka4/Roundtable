@@ -1,9 +1,9 @@
-One or more claims cite evidence in a file that is not part of this change.
+One or more claims cite evidence whose retained provenance could not be verified.
 
 CORRECTIVE ACTION:
-- Claim evidence is the grounding published with the claim, so cite the changed code a
-  reader can open on this pull request.
-- Correct the `file` (and line) to the actual in-change location you observed, or drop
-  the citation if the claim does not rest on it.
-- Keep a citation outside the change only when it is the verification that decides the
-  claim, and say in `observation` what you checked there.
+- For repository evidence, cite the actual retained path and lines you inspected.
+- For execution evidence, copy the verified operation, target, and opaque call reference
+  delivered with the reviewer finding.
+- For work-item, wiki, history, dependency, PR, or documentation evidence, use the
+  retained provider-neutral reference or perform the granted read yourself.
+- A source label is not proof; keep only the observation that actually carries the ruling.

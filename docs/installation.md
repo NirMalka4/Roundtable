@@ -1,46 +1,173 @@
 # Installation
 
-Roundtable requires Python 3.12 or newer.
+Roundtable requires Python 3.12+, Git, and the GitHub Copilot CLI installed and
+signed in. It installs as a user-level tool on Windows, Linux, and macOS.
 
 ## From a clone
 
-The default bootstrap installs the current checkout as a user-level `uv` tool:
+Clone the repository, then run:
 
 ```text
 python scripts/bootstrap.py
 ```
 
-It checks for `uv` with the current Python. If necessary, it installs `uv` into
-that Python's user environment, then invokes it consistently as `python -m uv`.
-It replaces any existing Roundtable tool installation with the current checkout,
-runs `uv tool update-shell`, locates the tool executable directory, and directly
-verifies both `roundtable` and `rt`.
+Bootstrap installs this checkout by default. If an operator explicitly
+configures a compatible release source, bootstrap can install its latest
+release instead. It also registers the `roundtable` Copilot plugin with these
+skills:
 
-Open a new terminal if the commands are not visible in the shell that launched
-the installer. Use `--no-update-shell` only when you intentionally manage PATH
-yourself. `--dry-run` prints the flow without changing the machine.
+- `roundtable-review`
+- `roundtable-evaluation-pr`
 
-Roundtable is installed from source. The project does not currently promise
-installation from public PyPI.
-
-## Contributor environment
-
-Contributor mode is separate from the user-level tool installation:
+Verify the result:
 
 ```text
-python scripts/bootstrap.py --contributor
+roundtable --version
+rt --version
+roundtable doctor --static
 ```
 
-It creates or reuses checkout-local `.venv` and installs the checkout with the
-`dev`, `lint`, and `types` extras. `--force` recreates only a `.venv` carrying
-the bootstrap ownership marker and refuses to delete an unrelated environment.
-Activate that environment, or invoke its Python directly, for development.
+Both aliases should report the same version, and doctor should succeed. Open a
+new terminal if the commands are not found.
 
-## Workspace checkout timeout
+Use `python scripts/bootstrap.py --dry-run` to inspect the plan without changing
+the machine.
 
-Detached pull-request worktrees use a 600-second checkout timeout. Set
-`ROUNDTABLE_WORKSPACE_CHECKOUT_TIMEOUT` or
-`workspace.checkout_timeout_seconds` in `roundtable.yaml` when a large
-repository needs longer. Values must be between 1 and 3600 seconds. A timeout is
-reported as an explicit workspace failure and Roundtable removes or prunes any
-partial worktree registration before a retry.
+## Optional: configure a release source
+
+This repository does not currently operate an official release feed. The
+updater consumes a PyPI-compatible simple index; arbitrary release assets are
+not sufficient.
+
+If your operator provides a compatible index, supply it during installation:
+
+```text
+python scripts/bootstrap.py --update-source https://pkgs.dev.azure.com/contoso/ExampleProject/_packaging/ExampleFeed/pypi/simple/
+```
+
+The release source is saved for future installs and updates. Credentials are not
+stored in Roundtable settings.
+
+If Python dependencies also require an approved index, set `PIP_INDEX_URL` in
+the same shell:
+
+```powershell
+$env:PIP_INDEX_URL = "https://python-index.example.com/pypi/simple/"
+python scripts/bootstrap.py --update-source https://pkgs.dev.azure.com/contoso/ExampleProject/_packaging/ExampleFeed/pypi/simple/
+```
+
+If Azure Artifacts requires sign-in, open the feed, select **Connect to feed**,
+follow its current **pip** instructions, and rerun bootstrap.
+
+Confirm feed access:
+
+```text
+roundtable update list
+```
+
+To provide repository-managed releases in the future, maintainers must choose
+an available distribution name, publish built packages to a compatible simple
+index, add a release workflow, and document its authentication requirements.
+No updater implementation change is required for that index contract.
+
+## Automatic updates run after your command
+
+Installations with a configured release source check it during normal commands.
+When a new release is available, Roundtable prepares it silently, waits for
+other Roundtable commands to finish, then replaces the runtime and live plugin
+together. The next command uses the verified update.
+
+Use these commands to inspect or select a release:
+
+```text
+roundtable update list
+roundtable update X.Y.Z --yes
+roundtable update latest --yes
+```
+
+- `X.Y.Z` installs and pins that version.
+- `latest` returns to automatic updates.
+
+Managed updates require Roundtable 4.9.0 or newer. To migrate from 4.6.x-4.8.x,
+run bootstrap once from the latest repository checkout:
+
+```text
+python scripts/bootstrap.py
+```
+
+Bootstrap registers the plugin and removes known legacy Roundtable and
+InspectorX skills plus strictly named failed updater runtime directories. It
+does not scan or delete arbitrary user content.
+
+### Recover from a failed update
+
+Follow the error message and inspect the printed status and log paths.
+
+- `rolled-back`: the previous version was restored. Fix the reported cause and
+  retry.
+- `damaged`: rollback was incomplete. Preserve the diagnostics and rerun the
+  current checkout bootstrap with your release source.
+
+Do not repair the managed environment with `pip`.
+
+## Uninstall and reinstall
+
+Close active Roundtable commands, then run:
+
+```text
+roundtable uninstall --dry-run
+roundtable uninstall --yes
+```
+
+The first command shows what will be removed. The second schedules removal
+after active processes exit. Wait for the printed status file to contain:
+
+```json
+{
+  "state": "uninstalled",
+  "returncode": 0
+}
+```
+
+Uninstall removes the managed runtime, aliases, plugin, marketplace, version
+pin, and known legacy Roundtable/InspectorX leftovers. It preserves the saved
+update source, credentials, review artifacts, unrelated plugins, and unrelated
+tools.
+
+If uninstall reports `failed`, `rolled-back`, `damaged`, or
+`uninstalled-with-leftovers`, inspect the printed error and log before retrying.
+
+### Older releases without an uninstall command
+
+Use a current checkout:
+
+```text
+python scripts/bootstrap.py --uninstall --dry-run
+python scripts/bootstrap.py --uninstall --yes
+```
+
+### Install latest again
+
+Set `PIP_INDEX_URL` again if your environment requires it, then run:
+
+```text
+python scripts/bootstrap.py
+roundtable --version
+rt --version
+roundtable doctor --static
+roundtable update list
+```
+
+Both aliases should match, doctor should succeed, and `update list` should show
+the expected release as installed and latest.
+
+## Troubleshooting
+
+- **Command not found:** open a new terminal.
+- **Dependency download failed:** set your approved `PIP_INDEX_URL` and retry.
+- **Feed authentication failed:** follow the feed's **Connect to feed** pip
+  instructions, then retry.
+- **Update or uninstall is waiting:** close other Roundtable commands and read
+  the printed status file.
+- **Need more evidence:** preserve the printed status and log files, but never
+  share tokens, credential-bearing URLs, or environment dumps.

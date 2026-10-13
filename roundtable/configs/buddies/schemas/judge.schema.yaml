@@ -147,25 +147,22 @@ properties:
         reason:
           type: string
           minLength: 1
-          maxLength: 320
+          maxLength: 420
           description: >-
-            The reader's takeaway, in at most two sentences, written for someone
-            deciding what to do about this claim. Sentence one states the
-            consequence: what breaks, what is lost, or what goes unverified.
-            Sentence two is optional and states the triggering condition: the input,
-            state, or configuration under which it happens. For an
-            `insufficient_evidence` claim, state instead what is missing and what
-            would settle it. When `severity` sits below the band the stated
-            consequence matches, that sentence two states the bound that lowered it
-            instead. Then stop.
+            A short, self-contained explanation for someone deciding what to do
+            about this claim. For an `upheld` claim, state the concrete consequence
+            and the causal connection from the observed behavior to that
+            consequence. Add the triggering condition, affected scope, or severity
+            bound when the reader needs it; when `severity` sits below the band the
+            stated consequence matches, the explanation states the bound that lowered it. For an
+            `insufficient_evidence` claim, state the unresolved decision, why the
+            available evidence does not settle it, and the specific proof that would.
 
-            `evidence` is rendered immediately below this text and already shows the
-            mechanism with file and line, so do not restate it here: do not repeat the
-            title, do not trace how execution reaches the fault, and do not name a
-            file, class, method, or field that one of your `evidence` entries already
-            cites — refer to it by what it does. Do not discuss reviewers, the
-            adjudication process, proposed remediation, or internal rubric
-            identifiers.
+            `evidence` is rendered immediately below this text with source
+            references. Summarize the causal bridge or missing proof instead of
+            repeating source locations, quoted observations, or a full execution
+            trace. Do not repeat the title or discuss reviewers, the adjudication
+            process, proposed remediation, or internal rubric identifiers.
         evidence:
           type: array
           maxItems: 4
@@ -183,52 +180,60 @@ properties:
           items:
             type: object
             additionalProperties: false
-            required: [file, observation, role]
-            properties:
-              file:
+            required: [source, reference, observation, role]
+            allOf: &source_evidence_conditions
+              - if:
+                  properties: {source: {const: execution}}
+                  required: [source]
+                then:
+                  required: [execution_ref, operation, tool, status]
+                else:
+                  not:
+                    anyOf:
+                      - required: [execution_ref]
+                      - required: [operation]
+                      - required: [tool]
+                      - required: [status]
+                      - required: [exit_code]
+            properties: &source_evidence_properties
+              source:
+                type: string
+                enum: [repository, execution, pull_request, history, work_item, wiki, dependency_graph, external_documentation]
+                description: The evidence channel whose retained reference a reader can inspect.
+              reference:
                 type: string
                 minLength: 1
+                maxLength: 300
                 description: >-
-                  Repository-relative path of the cited source, spelled as it appears in
-                  the change or in the file you read.
-              start_line:
-                type: integer
-                minimum: 1
-                description: >-
-                  First cited line. Omit only when the observation is about the file as
-                  a whole rather than a place inside it.
-              end_line:
-                type: integer
-                minimum: 1
-                description: >-
-                  Last cited line when the observation spans a range. Omit for a single
-                  line.
+                  A retention-safe repository path, execution target, provider-neutral item id,
+                  page name, dependency edge, or documentation identifier. Never a command,
+                  credential, raw response, or unrestricted excerpt.
+              start_line: {type: integer, minimum: 1}
+              end_line: {type: integer, minimum: 1}
+              execution_ref:
+                type: string
+                pattern: '^call-\d{3,}$'
+                description: Opaque call reference verified against the selected reviewer's accepted attempt.
+              operation: {type: string, enum: [test, coverage, build, typecheck]}
+              tool: {type: string, minLength: 1, maxLength: 100}
+              status: {type: string, const: succeeded}
+              exit_code: {type: integer}
               observation:
                 type: string
                 minLength: 1
                 maxLength: 200
                 description: >-
-                  What is true at that location, stated so a reader confirms it by
-                  looking. An observation, not an inference, a recommendation, or the
-                  conclusion restated.
+                  What is true at the retained source, stated so a reader can confirm it.
+                  An observation, not an inference, recommendation, or restated conclusion.
               role:
                 type: string
                 enum: [defect, trigger, reach, missing_guard, contradiction, verification]
                 description: >-
-                  What this observation contributes to the adjudication: `defect` the
-                  flawed code itself; `trigger` what makes the flaw occur; `reach` how
-                  untrusted or high-volume input arrives there; `missing_guard` where a
-                  required check is absent; `contradiction` something at that location
-                  that is inconsistent with the reviewer's conclusion; `verification` an
-                  independent check you performed, including the bound that set a
-                  severity on a claim you upheld. Restating or confirming the
-                  reviewer's mechanism is never a `contradiction`. When the mechanism
-                  holds and the finding fails on consequence instead, the contradiction
-                  is what bounds that consequence — cite the dominant cost, the enclosing
-                  guard, or the caller that cannot reach it, not the mechanism itself.
-                  That bound is a `contradiction` only where it defeats the finding;
-                  where the finding stands and the bound merely limits it, it is a
-                  `verification`.
+                  What this observation contributes to the adjudication. Use
+                  `contradiction` only where it defeats the finding; a confirmation,
+                  competing concern, or fact that only bounds that consequence is never
+                  a `contradiction`. When the finding stands and the bound merely limits
+                  it, it is a `verification`.
         counter_evidence:
           type: array
           maxItems: 3
@@ -246,23 +251,9 @@ properties:
           items:
             type: object
             additionalProperties: false
-            required: [file, observation]
-            properties:
-              file:
-                type: string
-                minLength: 1
-              start_line:
-                type: integer
-                minimum: 1
-              end_line:
-                type: integer
-                minimum: 1
-              observation:
-                type: string
-                minLength: 1
-                maxLength: 200
-                description: >-
-                  What is true at that location that cuts against the disposition.
+            required: [source, reference, observation]
+            allOf: *source_evidence_conditions
+            properties: *source_evidence_properties
 examples:
   - verdict:
       intent: "Adds a search endpoint that queries orders by a caller-supplied term."
@@ -277,11 +268,17 @@ examples:
         severity: high
         reason: "A caller can change the shape of the query and reach order data the endpoint was never meant to expose. Anyone on the network can do it: the route accepts anonymous requests."
         evidence:
-          - file: "src/data/SearchService.cs"
+          - source: work_item
+            reference: "AB#41207"
+            observation: "the linked requirement specifies no sharing or invalidation policy for stored pages"
+            role: verification
+          - source: repository
+            reference: "src/data/SearchService.cs"
             start_line: 42
             observation: "q is concatenated into the SQL string passed to the raw executor"
             role: defect
-          - file: "src/config/RouteConfig.cs"
+          - source: repository
+            reference: "src/config/RouteConfig.cs"
             start_line: 31
             end_line: 34
             observation: "the route is registered with no authorization filter"
@@ -293,14 +290,16 @@ examples:
         criterion: contract_compliance
         disposition: insufficient_evidence
         severity: medium
-        reason: "A caller whose access was revoked may keep reading order pages until the stored copy ages out. A designated policy on who a stored page may be shared with, and what invalidates it, would settle this."
+        reason: "It remains unclear whether revoked callers can keep reading stored order pages because the record shows shared storage but no invalidation or sharing contract. A policy defining who may reuse a stored page and what revokes it would settle the risk."
         evidence:
-          - file: "src/data/SearchService.cs"
+          - source: repository
+            reference: "src/data/SearchService.cs"
             start_line: 70
             end_line: 73
             observation: "the page is stored under a key built from the search term alone"
             role: defect
-          - file: "src/api/SearchController.cs"
+          - source: repository
+            reference: "src/api/SearchController.cs"
             start_line: 24
             observation: "every authenticated caller resolves to the same store regardless of tenant"
             role: reach
@@ -313,15 +312,18 @@ examples:
         severity: medium
         reason: "One request can load every order row at once and stall the service for concurrent callers. It happens when a caller asks for a page larger than the backing store returns in a single batch."
         evidence:
-          - file: "src/api/SearchController.cs"
+          - source: repository
+            reference: "src/api/SearchController.cs"
             start_line: 38
             observation: "pageSize is bound from the query string with no upper-bound validation"
             role: missing_guard
-          - file: "src/data/SearchService.cs"
+          - source: repository
+            reference: "src/data/SearchService.cs"
             start_line: 61
             observation: "pageSize reaches Take unclamped"
             role: trigger
-          - file: "src/gateway/routes.yaml"
+          - source: repository
+            reference: "src/gateway/routes.yaml"
             start_line: 12
             observation: "the gateway rejects pageSize above 500 before the request reaches this service"
             role: verification
@@ -334,15 +336,20 @@ examples:
         severity: low
         reason: "A blank term returns the whole order set rather than nothing, and the suite would stay green if that behavior changed again. It happens whenever the term is omitted from the request."
         evidence:
-          - file: "src/data/SearchService.cs"
+          - source: repository
+            reference: "src/data/SearchService.cs"
             start_line: 48
             observation: "an empty term yields a predicate that matches every row"
             role: defect
-          - file: "test/data/SearchServiceTests.cs"
-            start_line: 15
-            end_line: 22
-            observation: "the fixture asserts the populated-term path only"
-            role: missing_guard
+          - source: execution
+            reference: "test/data/SearchServiceTests.cs"
+            execution_ref: "call-001"
+            operation: test
+            tool: powershell
+            status: succeeded
+            exit_code: 0
+            observation: "the existing test target passed without exercising a blank search term"
+            role: verification
       - id: "J-05"
         source_finding_ids: ["bigoh::BH-01"]
         primary_source_finding_id: "bigoh::BH-01"
@@ -352,12 +359,14 @@ examples:
         severity: none
         reason: "The allocation is real but cannot be felt: the same loop iteration already issues a database round trip, so removing it changes nothing a caller can measure."
         evidence:
-          - file: "src/data/SearchService.cs"
+          - source: repository
+            reference: "src/data/SearchService.cs"
             start_line: 55
             end_line: 58
             observation: "each iteration awaits ExecuteReaderAsync before building its result row"
             role: contradiction
         counter_evidence:
-          - file: "src/data/SearchService.cs"
+          - source: repository
+            reference: "src/data/SearchService.cs"
             start_line: 57
             observation: "a new List is constructed per order, so the allocation count does grow with result size"

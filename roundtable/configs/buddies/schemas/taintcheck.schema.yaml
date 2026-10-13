@@ -57,7 +57,7 @@ properties:
     items:
       type: object
       additionalProperties: false
-      required: [id, title, class, severity, defect, surface, reachability, anchors, remediation]
+      required: [id, title, class, severity, defect, surface, reachability, anchors, evidence_sources, remediation]
       properties:
         id: {type: string, pattern: '^TC-\d{2}$', description: '`TC-NN`, zero-padded by position in the sorted list.'}
         title:
@@ -92,7 +92,14 @@ properties:
             from an entry point. `partial` must say what is unproven (and it caps severity).
         anchors:
           type: array
-          minItems: 1
+          minItems: 2
+          allOf:
+            - contains:
+                properties: {role: {const: entry}}
+                required: [role]
+            - contains:
+                properties: {role: {const: sink}}
+                required: [role]
           description: >-
             The finding's evidence chain: an ordered list of `{filePath,startLine,endLine,role}`;
             role is `entry` (trust boundary) / `flow` / `sink` / `missing-defense` /
@@ -122,6 +129,36 @@ properties:
                   is reachable as deployed, which is what `reachability: proven` rests
                   on). A finding cites at least its
                   `entry` and its `sink`.
+        evidence_sources:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: >-
+            Retention-safe provenance for the entry-to-sink proof. Keep the taint
+            mechanism in `defect`, `anchors`, and `chain`; this list identifies the
+            repository or retrieved sources that supplied those facts.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, basis, reference]
+            allOf:
+              - if:
+                  properties: {kind: {const: execution}}
+                  required: [kind]
+                then:
+                  properties: {basis: {const: executed}}
+                  required: [operation]
+                else:
+                  not: {required: [operation]}
+            properties:
+              kind:
+                type: string
+                enum: [repository_code, repository_test, repository_doc, execution, pull_request, history, work_item, wiki, dependency_graph, external_documentation]
+              basis: {type: string, enum: [inspected, retrieved, executed]}
+              reference: {type: string, minLength: 1, maxLength: 300}
+              startLine: {type: integer, minimum: 1}
+              endLine: {type: integer, minimum: 1}
+              operation: {type: string, enum: [test, coverage, build, typecheck]}
         chain:
           type: array
           description: "Optional: referenced `TC-NN` ids + the end-to-end reachable steps, when composing findings raises impact."
@@ -230,6 +267,10 @@ examples:
           - "GET /api/search?q=... reaches SearchController.Search"
           - "q flows into SearchService.Search"
           - "SearchService concatenates q into raw SQL"
+        evidence_sources:
+          - {kind: repository_code, basis: inspected, reference: src/api/SearchController.cs, startLine: 38, endLine: 38}
+          - {kind: repository_code, basis: inspected, reference: src/data/SearchService.cs, startLine: 38, endLine: 44}
+          - {kind: repository_code, basis: inspected, reference: src/config/RouteConfig.cs, startLine: 31, endLine: 31}
         remediation:
           rationale: >-
             Passing q as a query parameter keeps attacker-controlled text out of the SQL
@@ -276,6 +317,9 @@ examples:
           - {filePath: src/api/ExceptionMiddleware.cs, startLine: 57, endLine: 57, role: sink}
           - {filePath: src/api/ExceptionMiddleware.cs, startLine: 50, endLine: 60, role: missing-defense}
           - {filePath: src/queue/OrderConsumer.cs, startLine: 44, endLine: 44, role: entry}
+        evidence_sources:
+          - {kind: repository_code, basis: inspected, reference: src/api/ExceptionMiddleware.cs, startLine: 50, endLine: 60}
+          - {kind: repository_code, basis: inspected, reference: src/queue/OrderConsumer.cs, startLine: 44, endLine: 44}
         remediation:
           rationale: >-
             Redacting at the logging sink covers both the API and queue entry paths before any

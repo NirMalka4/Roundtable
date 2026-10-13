@@ -1,19 +1,25 @@
 # Platform provider contracts
 
-Roundtable separates four platform boundaries because they have different
+Roundtable separates platform boundaries because they have different
 lifecycles and permissions.
 
 ## Repository and change request
 
 `roundtable.providers` defines `ProviderId`, `RepositoryIdentity`,
 `ChangeRequestIdentity`, `RevisionProvenance`, `RepositoryProvider`, and a
-duplicate-safe registry. Neutral identity contains a provider, host, locator,
-display name, revisions, and canonical URLs. Provider-only values belong in the
-opaque extensions map.
+duplicate-safe registry. It separately defines the narrow
+`RemoteGitAuthorization` value/resolver used for one remote Git operation;
+authorization is deliberately not part of `RepositoryProvider`. Neutral
+identity contains a provider, host, locator, display name, revisions, and
+canonical URLs. Provider-only values belong in the opaque extensions map.
 
 A provider parses and canonicalizes remotes and change-request references. It
-must reject credentials in persisted URLs. Azure DevOps is the sole registered
-production provider.
+must reject credentials in persisted URLs. CLI composition selects an
+authorization resolver after provider identification, while generic input and
+Git code remain provider-neutral. The resolver returns an ephemeral,
+non-serializable value and resolves fresh credentials for each clone or fetch.
+Azure DevOps is the sole registered production provider and authorization
+implementation.
 
 ## Publisher
 
@@ -52,7 +58,9 @@ repository intentionally contains no GitHub adapter or stub.
 2. Keep native URLs, authentication, pagination, rate limits, and remote side
    effects inside the platform adapter.
 3. Register repository identity through `roundtable.providers`; register
-   publishers and adoption behavior through their separate contracts.
+   its independent Git-authorization capability there only when the provider
+   supports private Git transport. Register publishers and adoption behavior
+   through their separate contracts.
 4. Add duplicate-registration, unknown-provider, identity, and capability
    failure tests. Use `tests/unit/providers/test_providers.py` as the repository
    provider starting point.

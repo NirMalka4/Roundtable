@@ -5,9 +5,10 @@ Buddies knows two things about a finding that a plain reviewer does not:
 * **The claim survived an override attempt.** Every published claim was argued
   against by the Judge and still stood, so the comment leads with what the ruling
   concluded, not with a restatement of the reviewer's alarm.
-* **The remediation belongs to a reviewer, not the Judge.** The selected primary
-  reviewer payload is rendered exactly and clearly marked unverified because no
-  reviewer or Judge executes the proposal.
+* **The remediation belongs to a reviewer, not the Judge.** An accepted primary
+  reviewer draft is reduced to its concise rationale, representative illustration,
+  and caveats. Remedy Scout qualifies that draft for publication, but no reviewer
+  or Judge executes it.
 
 The engine's :class:`~roundtable.ado.comment_format.DefaultCommenter` cannot say
 either of those things, because InspectorX's shape has no adjudication to report.
@@ -33,6 +34,7 @@ from roundtable.ado import (
     watermark_hashed,
 )
 from roundtable.ado import clean_markdown as _clean
+from roundtable.extraction import Remediation
 from roundtable.runtime import get_agent_label
 
 from .claims import ClaimContext, ClaimEvidence
@@ -314,7 +316,12 @@ def _attribution(context: ClaimContext, verb: str) -> str:
 
 
 def _issue(context: ClaimContext) -> list[str]:
-    parts = ["### Issue"]
+    heading = (
+        "### What remains unverified"
+        if context.disposition == "insufficient_evidence"
+        else "### What happens"
+    )
+    parts = [heading]
     gist = _clean(context.gist)
     if gist:
         parts.append(gist)
@@ -336,38 +343,36 @@ def _grounding(context: ClaimContext) -> list[str]:
     return ["**Grounding**\n" + "\n".join(f"- {item}" for item in items)]
 
 
-def _remediation_narrative(rationale: str | None, proposal: str | None) -> str:
-    parts = [_one_line(_clean(value)) for value in (rationale, proposal)]
-    return " ".join(part for part in parts if part)
-
-
 def _remediation(context: ClaimContext) -> list[str]:
-    """Render only a remediation draft accepted for this exact claim/finding pair."""
-    remediation = context.accepted_remediation
+    """Render the concise owner-facing fields of an accepted remediation draft."""
+    return list(render_accepted_remediation(context.accepted_remediation))
+
+
+def render_accepted_remediation(remediation: Remediation | None) -> tuple[str, ...]:
+    """Render the accepted remediation representation shared by comment and identity."""
     if remediation is None:
-        return []
+        return ()
     parts = ["### Suggested remediation"]
-    narrative = _remediation_narrative(remediation.rationale, remediation.proposal)
-    if narrative:
-        parts.append(narrative)
+    rationale = _one_line(_clean(remediation.rationale))
+    if rationale:
+        parts.append(rationale)
     illustration = (remediation.illustration or "").strip("\r\n")
     if illustration.strip():
         parts.append(f"```{(remediation.language or '').strip()}\n{illustration}\n```")
-    parts.extend(_remediation_support(context))
     if remediation.limitations:
-        parts.append(_remediation_limitations(remediation.limitations))
-    return parts
-
-
-def _remediation_support(context: ClaimContext) -> list[str]:
-    decision = context.remediation_decision
-    if decision is None:
-        return []
-    return ["**Support**\n" + "\n".join(f"- {item.rendered}" for item in decision.evidence)]
+        limitations = _remediation_limitations(remediation.limitations)
+        if limitations:
+            parts.append(limitations)
+    return tuple(parts)
 
 
 def _remediation_limitations(limitations: Sequence[str]) -> str:
-    return "**Known limitations**\n" + "\n".join(f"- {_clean(item)}" for item in limitations)
+    caveats = [_one_line(_clean(item)) for item in limitations]
+    caveats = [item for item in caveats if item]
+    if not caveats:
+        return ""
+    label = "Caveat" if len(caveats) == 1 else "Caveats"
+    return f"**{label}:** {' '.join(caveats)}"
 
 
 def _location_note(decision: AnchorDecision, context: ClaimContext) -> list[str]:
@@ -400,7 +405,7 @@ def _downgrade_note(decision: AnchorDecision) -> list[str]:
 
 def _defect_elsewhere(decision: AnchorDecision, context: ClaimContext) -> str:
     """The cited defect's location, when no citation covers the anchored lines."""
-    cited = context.evidence
+    cited = tuple(item for item in context.evidence if item.is_repository)
     if not cited or any(_covers(decision, item) for item in cited):
         return ""
     return next((item for item in cited if item.role == "defect"), cited[0]).location

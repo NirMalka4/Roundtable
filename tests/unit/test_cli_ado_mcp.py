@@ -1,9 +1,4 @@
-"""Integration tests for the CLI ADO-MCP wiring.
-
-Exercises ``_build_review_context`` in local mode with dependencies stubbed so the
-ADO decision logic (identity → sections + structured MCP context) is isolated from live git /
-network.
-"""
+"""Local snapshots do not compose provider-specific MCP capabilities."""
 
 from __future__ import annotations
 
@@ -12,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 from roundtable import cli
-from roundtable.inputs.ado_identity import AdoIdentity
 from roundtable.mcp.registry import resolve_mcp_config
 
 
@@ -20,22 +14,28 @@ from roundtable.mcp.registry import resolve_mcp_config
 def _stub_local(monkeypatch):
     """Stub base-branch resolution + git-context gathering for local mode."""
     monkeypatch.setattr(cli, "_resolve_verify_base", lambda *a, **k: "origin/main")
+    monkeypatch.setattr(cli, "resolve_target_ref", lambda *a, **k: "origin/main")
+    monkeypatch.setattr(cli, "run_git", lambda *a, **k: SimpleNamespace(stdout="a" * 40))
     monkeypatch.setattr(
         cli,
         "gather_review_context",
         lambda opts: SimpleNamespace(
             git_context="=== Repository: R ===\n-- Diff --\ndiff --git a/x b/x\n",
-            metadata=SimpleNamespace(snapshot_sha="deadbeef", base_sha="cafebabe"),
+            metadata=SimpleNamespace(
+                snapshot_sha="a" * 40,
+                base_sha="b" * 40,
+                diff_command=f"git diff -M {'a' * 40}...{'a' * 40}",
+            ),
             changed_files=["x"],
         ),
     )
 
 
-def _repo():
+def _repo(remote_url):
     return SimpleNamespace(
         name="ExampleRepo",
         branch="feat",
-        remote_url="https://dev.azure.com/contoso/ExampleProject/_git/ExampleRepo",
+        remote_url=remote_url,
     )
 
 
@@ -46,54 +46,30 @@ def _args(**kw):
 
 
 def _workspace():
-    """A local in-place review workspace (working tree at Path('.'))."""
-    return SimpleNamespace(path=cli.Path("."), mode="live-checkout")
+    """A managed review snapshot at Path('.')."""
+    return SimpleNamespace(path=cli.Path("."), mode="managed-snapshot")
 
 
-def _ident():
-    return AdoIdentity(
-        org="contoso",
-        project="ExampleProject",
-        repo_name="ExampleRepo",
-        remote_url="https://dev.azure.com/contoso/ExampleProject/_git/ExampleRepo",
-        host="dev.azure.com",
-        repository_id="rid",
-        project_id="pid",
+@pytest.mark.parametrize(
+    "remote_url",
+    (
+        None,
+        "https://dev.azure.com/contoso/ExampleProject/_git/ExampleRepo",
+        "https://github.com/example/repo.git",
+    ),
+)
+def test_local_review_never_resolves_provider_identity(monkeypatch, _stub_local, remote_url):
+    monkeypatch.setattr(
+        cli,
+        "resolve_ado_identities",
+        lambda **_kwargs: pytest.fail("local mode must not select or contact a provider"),
     )
-
-
-def test_local_ado_enabled_returns_identities_and_mcp_context(monkeypatch, _stub_local):
-    monkeypatch.setattr(cli, "resolve_ado_identities", lambda **k: [_ident()])
     _, header, mcp_ctx, _inj, changed_files, identities, _subject = cli._build_review_context(
-        _args(), _repo(), _workspace()
+        _args(), _repo(remote_url), _workspace()
     )
+
     assert changed_files == ["x"]
-    # ADO sections are now rendered PER AGENT, not in the session header.
     assert header.startswith("## Change Under Review")
-    assert "## ADO Repository Identity" not in header
-    # Identities are threaded out for the per-agent ADO render.
-    assert [i.org for i in identities] == ["contoso"]
-    # The per-agent render produces Identity + Tool Bindings for the opted-in server.
-    block = cli.render_ado_context_for_servers(
-        identities,
-        ["ado-work-items"],
-        ["ado-work-items/wit_get_work_item"],
-    )
-    assert block.startswith("## ADO Repository Identity (USE THESE FOR MCP TOOL CALLS)")
-    assert "## ADO Tool Bindings" in block
-    # The context carries the resolved org; the registry builds the ado server.
-    assert mcp_ctx.ado_org == "contoso"
-    cfg = resolve_mcp_config(["ado-work-items"], mcp_ctx)
-    server = cfg["ado-work-items"]
-    assert server["args"][2] == "contoso"
-
-
-def test_local_non_ado_repo_skips_ado(monkeypatch, _stub_local):
-    # No ADO identity resolves (e.g. a GitHub repo) -> no identities/mcp.
-    monkeypatch.setattr(cli, "resolve_ado_identities", lambda **k: [])
-    _, header, mcp_ctx, _inj, _cf, identities, _subject = cli._build_review_context(
-        _args(), _repo(), _workspace()
-    )
     assert "## ADO Repository Identity" not in header
     assert identities == []
     assert mcp_ctx.ado_org is None

@@ -76,7 +76,11 @@ def test_result_map_reads_real_message_shape() -> None:
     mapped = map_result_fields(events)
     assert mapped.final_content == "final answer"
     assert mapped.tools_used == ["view", "grep"]
-    assert mapped.tool_calls[0] == {"name": "view", "args": {"path": "README.md"}}
+    assert mapped.tool_calls[0] == {
+        "callRef": "call-001",
+        "name": "view",
+        "args": {"path": "README.md"},
+    }
     assert mapped.rounds == 2
 
 

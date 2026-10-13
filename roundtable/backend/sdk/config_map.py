@@ -7,8 +7,9 @@ composed prompt + description (from the graph SSOT) and this builds a
 SDK backend needs no on-disk agents dir.
 
 Graph-owned tools, prompt, description and MCP servers ride on the programmatic
-custom agent. ``model`` and ``cwd`` are **session** properties. The custom-agent
-``model:`` field is deliberately unused: it only steers a *sub*-agent, and the
+custom agent. ``model``, ``reasoning_effort`` and ``cwd`` are **session**
+properties. The custom-agent ``model:`` field is deliberately unused: it only
+steers a *sub*-agent, and the
 runtime silently falls back to the parent model rather than refusing an id it
 cannot honour (``copilot/session.py``). Roundtable runs each agent as the session's
 primary agent, so pinning the model there is the only way it binds — and it makes an
@@ -75,6 +76,7 @@ def build_session_kwargs(
     display_name: str | None = None,
     tools: tuple[str, ...] | None = None,
     model: str | None = None,
+    reasoning_effort: str | None = None,
     mcp_servers: dict[str, Any] | None = None,
     cwd: str | None = None,
     execution_policy: ExecutionPolicy | None = None,
@@ -105,6 +107,8 @@ def build_session_kwargs(
         kwargs["hooks"] = tool_deadline_hooks(execution_policy)
     if model:
         kwargs["model"] = model
+    if reasoning_effort:
+        kwargs["reasoning_effort"] = reasoning_effort
     if cwd is not None:
         kwargs["working_directory"] = cwd
     return kwargs

@@ -83,6 +83,10 @@ def test_run_review_persists_and_returns_exit_code(tmp_path: Path) -> None:
     trace = json.loads(result.persist.trace_path.read_text(encoding="utf-8"))
     assert trace["verdict"] == "REJECT"
     assert trace["agentCount"] == len(result.scheduler.results)
+    assert trace["reviewComplete"] is all(agent["valid"] for agent in trace["agents"])
+    from roundtable.types import review_input_sha
+
+    assert trace["reviewInputSha"] == review_input_sha({"ReviewDiff": "REVIEW CONTEXT: tiny diff"})
     # Judge ran and is recorded.
     assert any(a["agent"] == "Judge" for a in trace["agents"])
 

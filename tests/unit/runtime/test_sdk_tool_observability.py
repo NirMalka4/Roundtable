@@ -67,6 +67,7 @@ def test_powershell_execution_maps_safe_observability_without_command_copy() -> 
     ]
     call = map_result_fields(events, default_cwd="C:\\repo").tool_calls[0]
     assert call == {
+        "callRef": "call-001",
         "name": "powershell",
         "args": {"command": "python -m pytest tests/unit/test_x.py -q --token secret"},
         "ok": True,

@@ -22,6 +22,7 @@ redacted one (name + allowlisted args + structured failure provenance).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -90,6 +91,55 @@ _SHELL_TOOLS = frozenset({"powershell", "read_powershell", "stop_powershell", "l
 _SAFE_SHELL_ERROR_MESSAGES = frozenset(
     {"timeout", "timed out", "deadline exceeded", "cancelled", "canceled"}
 )
+_SAFE_CALL_REF = re.compile(r"^call-\d{3,}$")
+_EXECUTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "coverage",
+        re.compile(
+            r"(?:^|[;&|]\s*)(?:(?:python|py)\s+-m\s+)?coverage\s+"
+            r"(?:run|report|html|xml)\b|(?:^|\s)--cov(?:[=\s]|$)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "test",
+        re.compile(
+            r"(?:^|[;&|]\s*)(?:(?:python|py)\s+-m\s+)?pytest\b|"
+            r"(?:^|[;&|]\s*)(?:npx\s+)?(?:jest|vitest|mocha)\b|"
+            r"(?:^|[;&|]\s*)dotnet\s+test\b|"
+            r"(?:^|[;&|]\s*)(?:go|cargo)\s+test\b|"
+            r"(?:^|[;&|]\s*)(?:npm\s+(?:run\s+)?test|yarn\s+test|pnpm\s+test)\b|"
+            r"(?:^|[;&|]\s*)bazel\s+test\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "typecheck",
+        re.compile(
+            r"(?:^|[;&|]\s*)(?:mypy|pyright)\b|"
+            r"(?:^|[;&|]\s*)(?:npx\s+)?tsc\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "build",
+        re.compile(
+            r"(?:^|[;&|]\s*)dotnet\s+build\b|"
+            r"(?:^|[;&|]\s*)(?:npm|pnpm|yarn)\s+(?:run\s+)?build\b|"
+            r"(?:^|[;&|]\s*)(?:cargo|go)\s+build\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_SAFE_EXECUTION_TARGET = re.compile(
+    r"(?<![A-Za-z0-9_])("
+    r"//[A-Za-z0-9_.:/-]+|"
+    r"(?:[A-Za-z]:)?[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.:-]+)+"
+    r"(?:::[A-Za-z0-9_.:-]+)*|"
+    r"[A-Za-z0-9_.-]+\.(?:sln|csproj|fsproj|vbproj|py|js|jsx|ts|tsx)"
+    r"(?:::[A-Za-z0-9_.:-]+)*"
+    r")"
+)
 
 
 @dataclass(frozen=True)
@@ -97,6 +147,36 @@ class RetainedToolCalls:
     calls: list[dict[str, Any]]
     truncated: bool
     omitted_count: int
+
+
+def _command_text(args: Any) -> str:
+    if isinstance(args, str):
+        return args
+    if isinstance(args, Mapping):
+        command = args.get("command")
+        return command if isinstance(command, str) else ""
+    return ""
+
+
+def execution_facts(name: str, args: Any) -> dict[str, Any]:
+    """Return a strict, retention-safe execution summary for a shell command."""
+    if name.strip().lower() not in _SHELL_TOOLS | {"shell", "bash", "execute"}:
+        return {}
+    command = _command_text(args)
+    operation = next(
+        (candidate for candidate, pattern in _EXECUTION_PATTERNS if pattern.search(command)),
+        None,
+    )
+    if operation is None:
+        return {}
+    targets = list(
+        dict.fromkeys(
+            match.group(1).replace("\\", "/")
+            for match in _SAFE_EXECUTION_TARGET.finditer(command)
+            if len(match.group(1)) <= 200
+        )
+    )[:8]
+    return {"operation": operation, **({"targets": targets} if targets else {})}
 
 
 def _clip(value: Any, policy: RetentionPolicy) -> tuple[Any, int]:
@@ -167,6 +247,12 @@ def retain_tool_calls(
         if not isinstance(name, str) or not name.strip():
             continue
         entry: dict[str, Any] = {"name": name.strip()}
+        call_ref = call.get("callRef")
+        if isinstance(call_ref, str) and _SAFE_CALL_REF.fullmatch(call_ref):
+            entry["callRef"] = call_ref
+        execution = execution_facts(name, call.get("args"))
+        if execution:
+            entry["execution"] = execution
         args, retention = _redact_args(call.get("args"), policy)
         if args:
             entry["args"] = args

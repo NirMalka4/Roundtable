@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import urllib.error
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -40,7 +40,7 @@ def test_run_evaluation_reviews_before_any_remote_mutation(tmp_path: Path) -> No
         _revision(),
         name="finding-reproduction",
         review=lambda _revision: events.append("review") or review,
-        push=lambda _revision, _source, _target: events.append("push"),
+        stage=lambda _revision, _source, _target: events.append("stage"),
         create=lambda _revision, _source, _target, _review: (
             events.append("create")
             or DraftPullRequest(123, "https://dev.azure.com/org/project/_git/repo/pullrequest/123")
@@ -48,7 +48,7 @@ def test_run_evaluation_reviews_before_any_remote_mutation(tmp_path: Path) -> No
         publish=lambda _session, _url: events.append("publish") or 0,
     )
 
-    assert events == ["review", "push", "create", "publish"]
+    assert events == ["review", "stage", "create", "publish"]
     assert outcome.complete
     assert outcome.source_ref == "refs/heads/roundtable/eval/finding-reproduction/source"
     assert outcome.target_ref == "refs/heads/roundtable/eval/finding-reproduction/base"
@@ -59,7 +59,7 @@ def test_run_evaluation_preserves_draft_when_publish_fails(tmp_path: Path) -> No
         _revision(),
         name="partial",
         review=lambda _revision: EvaluationReview(tmp_path / "session", "REJECT", 2),
-        push=lambda *_args: None,
+        stage=lambda *_args: None,
         create=lambda *_args: DraftPullRequest(
             123,
             "https://dev.azure.com/org/project/_git/repo/pullrequest/123",
@@ -218,31 +218,159 @@ def test_invalid_evaluation_name_is_rejected() -> None:
         evaluation.evaluation_refs(" / ")
 
 
-def test_push_uses_exact_shas_without_force(monkeypatch, tmp_path: Path) -> None:
-    calls: list[list[str]] = []
+def test_stage_refs_uses_one_guarded_rest_operation(monkeypatch) -> None:
+    requests = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self) -> bytes:
+            return json.dumps(
+                {
+                    "value": [
+                        {
+                            "name": "refs/heads/roundtable/eval/test/base",
+                            "success": True,
+                        },
+                        {
+                            "name": "refs/heads/roundtable/eval/test/source",
+                            "success": True,
+                        },
+                    ]
+                }
+            ).encode()
+
+    monkeypatch.setattr(evaluation, "ado_auth_header", lambda: "Basic fresh-token")
     monkeypatch.setattr(
-        evaluation,
-        "run_git",
-        lambda args, *_pos, **_kwargs: calls.append(args) or SimpleNamespace(),
+        evaluation.urllib.request,
+        "urlopen",
+        lambda request, **_kwargs: requests.append(request) or Response(),
     )
 
-    evaluation.push_exact_refs(
+    evaluation.stage_evaluation_refs(
         _revision(),
         "refs/heads/roundtable/eval/test/source",
         "refs/heads/roundtable/eval/test/base",
-        repo_path=tmp_path,
     )
 
-    assert calls == [
-        [
-            "push",
-            "origin",
-            f"{'b' * 40}:refs/heads/roundtable/eval/test/base",
-        ],
-        [
-            "push",
-            "origin",
-            f"{'s' * 40}:refs/heads/roundtable/eval/test/source",
-        ],
+    assert len(requests) == 1
+    payload = json.loads(requests[0].data.decode())
+    assert {entry["name"] for entry in payload} == {
+        "refs/heads/roundtable/eval/test/source",
+        "refs/heads/roundtable/eval/test/base",
+    }
+    assert all(entry["oldObjectId"] == "0" * 40 for entry in payload)
+
+
+def test_partial_ref_staging_rolls_back_before_failing(monkeypatch) -> None:
+    requests = []
+    bodies = iter(
+        (
+            {
+                "value": [
+                    {
+                        "name": "refs/heads/roundtable/eval/test/base",
+                        "success": True,
+                    },
+                    {
+                        "name": "refs/heads/roundtable/eval/test/source",
+                        "success": False,
+                        "updateStatus": "rejectedBy",
+                    },
+                ]
+            },
+            {
+                "value": [
+                    {
+                        "name": "refs/heads/roundtable/eval/test/base",
+                        "success": True,
+                    }
+                ]
+            },
+        )
+    )
+
+    class Response:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self) -> bytes:
+            return json.dumps(self.body).encode()
+
+    def open_request(request, **_kwargs):
+        requests.append(request)
+        return Response(next(bodies))
+
+    monkeypatch.setattr(evaluation, "ado_auth_header", lambda: "Basic fresh-token")
+    monkeypatch.setattr(evaluation.urllib.request, "urlopen", open_request)
+
+    with pytest.raises(EvaluationError, match="incomplete"):
+        evaluation.stage_evaluation_refs(
+            _revision(),
+            "refs/heads/roundtable/eval/test/source",
+            "refs/heads/roundtable/eval/test/base",
+        )
+
+    assert len(requests) == 2
+    rollback = json.loads(requests[1].data.decode())
+    assert rollback == [
+        {
+            "name": "refs/heads/roundtable/eval/test/base",
+            "oldObjectId": "b" * 40,
+            "newObjectId": "0" * 40,
+        }
     ]
-    assert all("--force" not in call for call in calls)
+
+
+def test_rest_staging_error_redacts_echoed_authorization(monkeypatch) -> None:
+    header = "Basic deliberately-secret-token"
+    monkeypatch.setattr(evaluation, "ado_auth_header", lambda: header)
+
+    def reject(request, **_kwargs):
+        raise urllib.error.HTTPError(
+            request.full_url,
+            401,
+            f"server echoed {header}",
+            {},
+            None,
+        )
+
+    monkeypatch.setattr(evaluation.urllib.request, "urlopen", reject)
+
+    with pytest.raises(EvaluationError) as error:
+        evaluation.stage_evaluation_refs(
+            _revision(),
+            "refs/heads/roundtable/eval/test/source",
+            "refs/heads/roundtable/eval/test/base",
+        )
+
+    assert "deliberately-secret-token" not in str(error.value)
+
+
+def test_staging_failure_never_creates_draft(monkeypatch, tmp_path: Path) -> None:
+    events: list[str] = []
+    with pytest.raises(EvaluationError, match="staging failed"):
+        evaluation.run_evaluation(
+            _revision(),
+            name="test",
+            review=lambda _revision: (
+                events.append("review") or EvaluationReview(tmp_path / "session", "REJECT", 2)
+            ),
+            stage=lambda *_args: (_ for _ in ()).throw(EvaluationError("staging failed")),
+            create=lambda *_args: (
+                events.append("create")
+                or DraftPullRequest(1, f"{_revision().repository.remote_url}/pullrequest/1")
+            ),
+            publish=lambda *_args: 0,
+        )
+    assert events == ["review"]

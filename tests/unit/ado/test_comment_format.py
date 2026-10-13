@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import pytest
+
 from roundtable.ado.anchor import AnchorDecision, classify
 from roundtable.ado.comment_format import (
     format_executive_summary,
     min_severity_view,
     render_comment,
     summary_stable_hash,
+    with_summary_scope,
 )
 from roundtable.ado.publish import GroundingUnit, PublishableFinding
 from roundtable.bundle import resolve_bundle
@@ -15,6 +18,25 @@ from roundtable.extraction.finding_extractor import CodeBlock, Exploitability
 from roundtable.graph import get_configuration
 
 CONFIGURATION = get_configuration(resolve_bundle("inspectorx"))
+
+
+@pytest.mark.parametrize("heading", ["## Verdict", "### Verdict"])
+def test_summary_scope_follows_heading_and_preserves_body(heading, tmp_path):
+    original = tmp_path.name
+    scope = str(tmp_path)
+    notice = tmp_path.parent.name
+    body = f"<!-- Roundtable:__summary__:H=abc -->\n\n{heading}\n\n{original}"
+    content = with_summary_scope(body, scope, notices=[notice])
+    assert content == (
+        f"<!-- Roundtable:__summary__:H=abc -->\n\n{heading}\n\n"
+        f"**{scope}**\n\n{notice}\n\n{original}"
+    )
+
+
+def test_headingless_summary_keeps_custom_content(tmp_path):
+    body = "custom summary\n\n## Later section\n\nBody"
+    scope = tmp_path.name
+    assert with_summary_scope(body, scope) == f"**{scope}**\n\n{body}"
 
 
 def _finding(**kw) -> PublishableFinding:

@@ -153,8 +153,11 @@ def test_publish_updates_same_hash_when_rendered_provenance_changes() -> None:
 
 
 def test_summary_content_change_recreates_closed_thread_to_restore_ui_focus() -> None:
-    old = f"{_watermark_new('__summary__', 'abc123')}\nold view\nsession-7"
-    new = f"{_watermark_new('__summary__', 'abc123')}\nnew threshold view\nsession-7"
+    old = f"{_watermark_new('__summary__', 'abc123')}\nold view\n<sub>Roundtable · session-7</sub>"
+    new = (
+        f"{_watermark_new('__summary__', 'abc123')}\nnew threshold view\n"
+        "<sub>Roundtable · session-7</sub>"
+    )
     transport = FakeTransport(
         get=[(200, _summary_thread(old))],
         delete=[(204, "")],

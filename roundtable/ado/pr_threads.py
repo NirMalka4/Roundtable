@@ -31,6 +31,12 @@ from typing import Protocol
 from roundtable.ado_client import ado_auth_header, build_ado_base_url, encode_segment
 from roundtable.inputs import PrReference
 
+from .publication_ownership import (
+    has_publication_envelope,
+    legacy_session_owned,
+    publication_envelope,
+)
+
 # Strict watermark reader — only a fully-formed marker parses (agent text that
 # omits the closing ``-->`` or mangles the shape is ignored, matching E8). The id
 # segment is matched non-greedily up to the anchored ``:H=<hex> -->`` suffix so an
@@ -111,12 +117,7 @@ def _parse_watermarks(text: str) -> list[tuple[str, str]]:
 def summary_matches_session(identity: str, content: str, session_id: str) -> bool:
     """Whether a scoped or legacy summary watermark belongs to one session."""
     return identity == f"__summary__:{session_id}" or (
-        identity == "__summary__"
-        and re.search(
-            rf"(?<![A-Za-z0-9_-]){re.escape(session_id)}(?![A-Za-z0-9_-])",
-            content,
-        )
-        is not None
+        identity == "__summary__" and legacy_session_owned(content, (session_id,))
     )
 
 
@@ -290,7 +291,9 @@ class PrThreadPoster:
         existing_hashes: set[str] | None = None,
     ) -> list[PostResult]:
         """Post new comments and refresh same-hash comments whose rendering changed."""
-        if existing_hashes is not None:
+        if existing_hashes is not None and not any(
+            has_publication_envelope(comment.content) for comment in comments
+        ):
             return self._publish_against_hashes(comments, existing_hashes)
 
         existing = self._watermarked_comments()
@@ -300,7 +303,12 @@ class PrThreadPoster:
             matches = [
                 item
                 for item in existing
-                if item[2] == comment.finding_id and item[3] == comment.stable_hash
+                if item[2] == comment.finding_id
+                and item[3] == comment.stable_hash
+                and (
+                    not has_publication_envelope(comment.content)
+                    or publication_envelope(item[4]) == publication_envelope(comment.content)
+                )
             ]
             if len(matches) > 1:
                 results.append(
@@ -308,11 +316,13 @@ class PrThreadPoster:
                 )
             elif matches:
                 results.append(self._refresh_finding(matches[0], comment))
-            elif comment.stable_hash in seen:
+            elif comment.stable_hash in seen and not has_publication_envelope(comment.content):
                 results.append(PostResult(comment.finding_id, "skipped", detail="already posted"))
             else:
-                results.append(self._post_one(comment))
-                seen.add(comment.stable_hash)
+                outcome = self._post_one(comment)
+                results.append(outcome)
+                if outcome.status == "posted":
+                    seen.add(comment.stable_hash)
         return results
 
     def _publish_against_hashes(
@@ -326,8 +336,10 @@ class PrThreadPoster:
             if comment.stable_hash in seen:
                 results.append(PostResult(comment.finding_id, "skipped", detail="already posted"))
                 continue
-            results.append(self._post_one(comment))
-            seen.add(comment.stable_hash)
+            outcome = self._post_one(comment)
+            results.append(outcome)
+            if outcome.status == "posted":
+                seen.add(comment.stable_hash)
         return results
 
     def _refresh_finding(
@@ -388,6 +400,10 @@ class PrThreadPoster:
                 identity == comment.finding_id
                 and stable_hash == comment.stable_hash
                 and content == comment.content
+                and (
+                    not has_publication_envelope(comment.content)
+                    or publication_envelope(content) == publication_envelope(comment.content)
+                )
                 for _tid, _cid, identity, stable_hash, content in self._watermarked_comments()
             )
         except (RuntimeError, TransportError):
@@ -411,20 +427,27 @@ class PrThreadPoster:
     ) -> list[PostResult]:
         """Keep one closed summary and recreate it when needed to restore UI focus."""
         identities = (summary_identity, *legacy_summary_identities)
+        scoped = has_publication_envelope(comment.content)
         try:
             candidates = [
                 item
                 for item in self._watermarked_comments()
                 if any(self._is_same_summary(item[2], item[4], identity) for identity in identities)
+                and (
+                    not scoped
+                    or publication_envelope(item[4]) == publication_envelope(comment.content)
+                )
             ]
         except (RuntimeError, TransportError) as err:
             return [PostResult(comment.finding_id, "failed", detail=str(err))]
         if not candidates:
             return [self._post_one(comment)]
+        if scoped and len(candidates) > 1:
+            return [PostResult(comment.finding_id, "failed", detail="multiple owned summaries")]
         thread_id, _comment_id, _identity, stable_hash, content = candidates[0]
         current = len(candidates) == 1 and stable_hash == comment.stable_hash
         if current and content == comment.content and not force_recreate:
-            if not self._set_thread_status(thread_id, comment.status):
+            if not scoped and not self._set_thread_status(thread_id, comment.status):
                 return [
                     PostResult(
                         comment.finding_id,
@@ -492,8 +515,33 @@ class PrThreadPoster:
     def _resolve_ambiguous(self, comment: PreparedComment, *, reason: str) -> PostResult:
         """A POST failed ambiguously; re-GET and match the watermark to decide."""
         try:
-            landed = comment.stable_hash in self.existing_watermark_hashes()
-        except RuntimeError:
+            if has_publication_envelope(comment.content):
+                envelope = publication_envelope(comment.content)
+                if envelope is None:
+                    return PostResult(
+                        comment.finding_id, "failed", detail="invalid ownership envelope"
+                    )
+                matches = [
+                    item
+                    for item in self._watermarked_comments()
+                    if item[3] == comment.stable_hash
+                    and (
+                        item[2] == comment.finding_id
+                        or (
+                            comment.finding_id == "__summary__"
+                            and item[2] == f"__summary__:{envelope.get('runId')}"
+                        )
+                    )
+                    and publication_envelope(item[4]) == envelope
+                ]
+                if len(matches) > 1:
+                    return PostResult(
+                        comment.finding_id, "ambiguous", detail=f"{reason}; multiple owned comments"
+                    )
+                landed = len(matches) == 1
+            else:
+                landed = comment.stable_hash in self.existing_watermark_hashes()
+        except (RuntimeError, TransportError):
             return PostResult(comment.finding_id, "ambiguous", detail=f"{reason}; re-GET failed")
         if landed:
             return PostResult(comment.finding_id, "posted", detail=f"recovered after {reason}")

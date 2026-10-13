@@ -11,6 +11,7 @@ from .loader import (
 )
 from .meta import validate_config_document, validate_config_meta
 from .model import (
+    REASONING_EFFORTS,
     Configuration,
     ConsolidationSpec,
     Edge,
@@ -47,6 +48,7 @@ from .session_identity import (
 )
 
 __all__ = [
+    "REASONING_EFFORTS",
     "Configuration",
     "ConfigurationIdentity",
     "ConfigurationIdentityError",

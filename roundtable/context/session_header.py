@@ -40,6 +40,8 @@ import json
 import re
 from dataclasses import dataclass
 
+from roundtable.types import ReviewScope
+
 __all__ = ["DiffStats", "SessionHeaderInputs", "build_session_header", "parse_diff_stats"]
 
 _DIFF_GIT_RE = re.compile(r"^diff --git ", re.MULTILINE)
@@ -92,6 +94,8 @@ class SessionHeaderInputs:
     pr_description: str | None = None
     hint: str | None = None
     hint_path: str | None = None
+    review_scope: ReviewScope | None = None
+    target_sha: str | None = None
 
 
 def _yaml_str(value: str) -> str:
@@ -185,6 +189,7 @@ def build_session_header(inp: SessionHeaderInputs) -> str:
             "```\n"
             "\n"
         )
+    scope_section = _render_review_scope(inp)
     return (
         "## Change Under Review\n"
         "> Point-in-time snapshot taken at review start — identical for every "
@@ -203,8 +208,29 @@ def build_session_header(inp: SessionHeaderInputs) -> str:
         f"{truncated_line}"
         "```\n"
         "\n"
+        f"{scope_section}"
         f"{access_section}"
         f"{_render_author_context(inp)}"
         "---\n"
         "\n"
+    )
+
+
+def _render_review_scope(inp: SessionHeaderInputs) -> str:
+    if inp.review_scope is None:
+        return ""
+    scope = inp.review_scope
+    qualification = (
+        "Review only net changes in this delta. Earlier work is context, not new claims. "
+        "A delta verdict does not approve the whole PR or resolve earlier findings."
+        if scope.kind == "incremental"
+        else "Review the full captured change snapshot."
+    )
+    return (
+        f"## Review Scope: {scope.kind}\n"
+        f"{qualification}\n\n"
+        f"PR/base target: {inp.target_sha}\n"
+        f"Comparison: git diff -M {scope.diff_range(inp.source_sha)}\n"
+        f"Effective left tree: {scope.effective_base_sha}\n"
+        f"Parent run: {scope.parent_run_id or 'none'}\n\n"
     )

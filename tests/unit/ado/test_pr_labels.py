@@ -107,3 +107,27 @@ def test_stamp_added_happy_path():
         _LABEL,
         "added",
     )
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_supported_versions_replace_each_other_and_keep_only_one_discovery_label(version):
+    target = f"Roundtable-v{version}-4.6.3-buddies-feed"
+    other = f"Roundtable-v{3 - version}-4.6.2-buddies-feed"
+    foreign = "Roundtable-v3-4.6.3-buddies-feed"
+    transport = FakeTransport(
+        [
+            {"id": "old", "name": other},
+            {"id": "first", "name": target},
+            {"id": "duplicate", "name": target},
+            {"id": "foreign", "name": foreign},
+        ]
+    )
+    client = _client(transport)
+    assert stamp_adoption_label(_pr(), target, client_factory=lambda pr: client) == (
+        target,
+        "replaced",
+    )
+    assert transport.labels == [{"id": "first", "name": target}, {"id": "foreign", "name": foreign}]
+    assert transport.methods == ["GET", "DELETE", "DELETE"]
+    assert client.apply_adoption_label(target) == "present"
+    assert transport.methods == ["GET", "DELETE", "DELETE", "GET"]

@@ -49,6 +49,7 @@ class AttemptDetail:
     outcome: (
         str  # submission_valid | submission_rejected | submission_missing | raw_output | api_error
     )
+    reasoning_effort: str | None = None
     observed_model: str = ""
     """The model the runtime actually billed, from ``assistant.usage.model``.
     Comma-joined on the (unexpected) occasion a single attempt spans several."""
@@ -117,6 +118,8 @@ class AgentRunOutcome:
     last_error: str = ""
     model: str = ""
     """The model every attempt asked for (the graph's ``model:``)."""
+    reasoning_effort: str | None = None
+    """The reasoning effort every attempt requested, or ``None`` for runtime default."""
     observed_model: str = ""
     """The model the runtime actually billed, unioned across attempts. Empty when
     the backend reported none (e.g. the mock runner)."""

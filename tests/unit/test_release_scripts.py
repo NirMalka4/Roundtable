@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 _REPO = Path(__file__).resolve().parents[2]
-_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+_SCRIPTS = _REPO / "scripts"
 
 
 def _load(name: str):
@@ -276,8 +276,9 @@ def test_manual_release_promotes_release_and_runs_the_authoritative_gates(
     output = capsys.readouterr().out
     assert f"local preparation passed on {release.sys.platform}" in output
     assert "does not validate other CI platforms or publish" in output
-    assert "GitHub CI checks for Python 3.12 and 3.13" in output
-    assert "publishing 4.2.1 is a separate maintainer action" in output
+    assert "GitHub Python 3.12/3.13 checks" in output
+    assert "publish 4.2.1 through the maintainer-selected distribution channel" in output
+    assert "Publishing remains a separate maintainer action" in output
 
 
 def test_manual_release_propagates_a_gate_failure_and_keeps_release_edits(

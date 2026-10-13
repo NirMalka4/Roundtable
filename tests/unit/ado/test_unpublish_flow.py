@@ -13,7 +13,6 @@ import json
 
 import pytest
 
-from roundtable.ado import unpublish_flow
 from roundtable.ado.comment_format import summary_stable_hash
 from roundtable.ado.pr_iterations import IterationRef
 from roundtable.ado.pr_threads import PostResult
@@ -27,6 +26,7 @@ from roundtable.configs.inspectorx.plugins.verdict_overlay import (
     PublishPlanDiagnostics,
 )
 from roundtable.review.trace_overlay import OverlayKey as K
+from roundtable.types import ReviewScope
 
 
 # A fake iteration_fetcher whose list contains the reviewed SHA ⇒ RELATED_ANCHORED,
@@ -34,15 +34,6 @@ from roundtable.review.trace_overlay import OverlayKey as K
 # call below to keep the suite hermetic.
 def _anchored(pr):
     return [IterationRef(ordinal=1, source_commit_sha="sha_reviewed")]
-
-
-@pytest.fixture(autouse=True)
-def _hermetic_relatedness(monkeypatch):
-    """Default the (real) network fetchers to an anchored, offline result so tests
-    that don't inject their own fetchers never touch ADO. Tests asserting a
-    specific relatedness verdict inject explicit fetchers, which take precedence."""
-    monkeypatch.setattr(unpublish_flow, "fetch_pr_iterations", _anchored)
-    monkeypatch.setattr(unpublish_flow, "fetch_pr_source_ref", lambda pr: None)
 
 
 def _finding(**kw) -> PublishableFinding:
@@ -92,7 +83,9 @@ def _subject(**kw) -> dict:
         K.SUBJECT_REPO: "r",
         K.SUBJECT_REMOTE_URL: "https://dev.azure.com/o/p/_git/r",
         K.SUBJECT_PR_ID: 42,
-        K.SUBJECT_SOURCE_SHA: "sha_reviewed",
+        K.SUBJECT_SOURCE_SHA: "a" * 40,
+        K.SUBJECT_BASE_SHA: "b" * 40,
+        "reviewScope": ReviewScope("full", "b" * 40, "three-dot", "b" * 40).to_dict(),
     }
     subj.update(kw)
     return subj
@@ -126,7 +119,16 @@ class FakePoster:
 
     def find_watermarked_comment_details(self):
         return [
-            item if len(item) == 5 else (item[0], item[1], "", item[2], "")
+            item
+            if len(item) == 5
+            else (
+                item[0],
+                item[1],
+                "F-legacy",
+                item[2],
+                f"<!-- Roundtable:F-legacy:H={item[2]} -->\n"
+                "<sub>Roundtable · sess_1 · Analyst</sub>",
+            )
             for item in self._comments
         ]
 
@@ -202,7 +204,13 @@ def test_removes_all_legacy_and_scoped_summaries_for_session():
     plan = _plan([_finding()])
     session = plan.session_id
     comments = [
-        (11, 101, "F-1", "aaa111", "<!-- Roundtable:F-1:H=aaa111 -->"),
+        (
+            11,
+            101,
+            "F-1",
+            "aaa111",
+            "<!-- Roundtable:F-1:H=aaa111 -->\n<sub>Roundtable · sess_1 · Analyst</sub>",
+        ),
         (
             12,
             102,
@@ -309,7 +317,7 @@ def test_failed_delete_is_not_ok():
     assert not report.ok
 
 
-def test_pr_override_resolves_target():
+def test_pr_override_cannot_redirect_historical_unpublish():
     plan = _plan([_finding()])
     seen = {}
 
@@ -317,15 +325,15 @@ def test_pr_override_resolves_target():
         seen["pr"] = pr
         return FakePoster([(11, 101, "aaa111")])
 
-    report = run_unpublish(
-        plan,
-        _subject(),
-        UnpublishOptions(pr_override="https://dev.azure.com/o/p/_git/r/pullrequest/99"),
-        session_dir="/x",
-        poster_factory=factory,
-    )
-    assert seen["pr"].pr_id == 99
-    assert report.removed == 1
+    with pytest.raises(ValueError):
+        run_unpublish(
+            plan,
+            _subject(),
+            UnpublishOptions(pr_override="https://dev.azure.com/o/p/_git/r/pullrequest/99"),
+            session_dir="/x",
+            poster_factory=factory,
+        )
+    assert seen == {}
 
 
 def test_unpublish_is_severity_independent():
@@ -355,22 +363,21 @@ def test_unpublish_is_severity_independent():
 
 
 # ── relatedness guard, symmetric with publish ────────────────────────────────
-def test_confirmed_unrelated_blocks_unpublish():
-    # Reviewed SHA absent from iterations AND branches differ ⇒ proven wrong PR.
+def test_historical_unpublish_ignores_current_branch_and_iteration_history():
     plan = _plan([_finding()])
     poster = FakePoster([(11, 101, "aaa111")])
 
-    with pytest.raises(ValueError, match="do not relate to this PR"):
-        run_unpublish(
-            plan,
-            _subject(**{K.SUBJECT_SOURCE_BRANCH: "user/x/feature"}),
-            UnpublishOptions(),
-            session_dir="/x",
-            poster_factory=lambda pr: poster,
-            iteration_fetcher=lambda pr: [IterationRef(ordinal=1, source_commit_sha="other")],
-            pr_source_ref_fetcher=lambda pr: "refs/heads/user/y/other-work",
-        )
-    assert poster.deleted == []  # nothing deleted on a blocked run
+    report = run_unpublish(
+        plan,
+        _subject(**{K.SUBJECT_SOURCE_BRANCH: "user/x/feature"}),
+        UnpublishOptions(),
+        session_dir="/x",
+        poster_factory=lambda pr: poster,
+        iteration_fetcher=lambda pr: pytest.fail("historical unpublish does not fetch freshness"),
+        pr_source_ref_fetcher=lambda pr: pytest.fail("historical unpublish does not fetch refs"),
+    )
+    assert report.ok and report.removed == 1
+    assert poster.deleted == [(11, 101)]
 
 
 def test_confirmed_unrelated_dry_run_surfaces_without_block(tmp_path):
@@ -385,9 +392,9 @@ def test_confirmed_unrelated_dry_run_surfaces_without_block(tmp_path):
         iteration_fetcher=lambda pr: [IterationRef(ordinal=1, source_commit_sha="other")],
         pr_source_ref_fetcher=lambda pr: "refs/heads/user/y/other-work",
     )
-    assert report.relatedness_status == "unrelated"
+    assert report.relatedness_status is None
     payload = json.loads((tmp_path / "unpublish.json").read_text(encoding="utf-8"))
-    assert payload["relatedness"]["status"] == "unrelated"
+    assert payload["relatedness"]["status"] is None
     assert poster.deleted == []
 
 
@@ -407,9 +414,9 @@ def test_unconfirmable_still_deletes():
         poster_factory=lambda pr: poster,
         iteration_fetcher=boom,
     )
-    assert report.relatedness_status == "unconfirmable"
+    assert report.relatedness_status is None
     assert report.removed == 1
-    assert report.warnings  # the reason is surfaced
+    assert report.warnings == []  # current freshness is irrelevant to historical ownership
 
 
 # ── PR version-tag removal wiring ────────────────────────────────────────────

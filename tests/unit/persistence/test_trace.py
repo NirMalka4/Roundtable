@@ -65,6 +65,32 @@ def test_submission_observability_is_separate_and_does_not_duplicate_payload() -
     assert "output" not in json.dumps(attempt["submissions"])
 
 
+def test_requested_reasoning_effort_is_retained_without_observed_claim() -> None:
+    outcome = AgentRunOutcome(
+        agent="Judge",
+        response="{}",
+        valid=True,
+        gate="all",
+        attempts=1,
+        model="gpt-5.6-sol",
+        reasoning_effort="high",
+        attempts_detail=[
+            AttemptDetail(
+                attempt=1,
+                model="gpt-5.6-sol",
+                reasoning_effort="high",
+                outcome="submission_valid",
+            )
+        ],
+    )
+
+    agent = build_trace(session_id="s", agent_outcomes={"Judge": outcome})["agents"][0]
+
+    assert agent["model"] == "gpt-5.6-sol"
+    assert agent["reasoningEffort"] == "high"
+    assert "observedReasoningEffort" not in agent
+
+
 def test_rejected_submission_redacts_secret_values_and_deduplicates_diagnostics(
     inspectorx_config,
 ) -> None:

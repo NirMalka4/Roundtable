@@ -32,8 +32,7 @@ other workflows without changing the engine.
 
 ### Install
 
-Roundtable requires Python 3.12 or newer. Clone this repository, enter the
-checkout, and run the bootstrap:
+You need Python 3.12+, Git, and the GitHub Copilot CLI installed and signed in.
 
 ```text
 git clone https://github.com/NirMalka4/Roundtable.git roundtable
@@ -41,18 +40,52 @@ cd roundtable
 python scripts/bootstrap.py
 ```
 
-The package is installed from the clone. Roundtable does not currently promise
-installation from public PyPI.
-
-Verify the installation:
+Bootstrap installs from the checkout when no package-index update source is
+configured. Roundtable does not currently promise installation from public
+PyPI.
 
 ```text
 roundtable --version
 roundtable doctor --static
 ```
 
-Open a new terminal if `roundtable` is not yet on `PATH`. The shorter `rt`
-command is equivalent.
+If `roundtable` is not found, open a new terminal. `rt` is the shorter alias.
+For private feeds or troubleshooting, see the
+[installation guide](docs/installation.md).
+
+### Updates
+
+When bootstrap is given a package-index update source, the resulting managed
+installation checks it after other Roundtable commands finish. Use these
+commands to inspect or select a release:
+
+```text
+roundtable update list
+roundtable update X.Y.Z --yes
+roundtable update latest --yes
+```
+
+Selecting `X.Y.Z` pins that version. `latest` returns to automatic updates.
+Without a configured update source, the checkout remains the installation
+source and automatic updates stay disabled. For configuration and failures, see
+[update controls and recovery](docs/installation.md#automatic-updates-run-after-your-command).
+
+This repository does not currently operate an official release feed. Enabling
+one later requires an available distribution name, a publish workflow, and a
+PyPI-compatible simple index; the update, rollback, and version-selection
+foundations are already implemented.
+
+### Uninstall
+
+```text
+roundtable uninstall --dry-run
+roundtable uninstall --yes
+```
+
+Wait for the printed status to report `uninstalled`. The command removes the
+managed tool, plugin, and known legacy skill/runtime leftovers while preserving
+the saved update source and review artifacts. For older releases or failures, see
+[safe uninstall and reinstall](docs/installation.md#uninstall-and-reinstall).
 
 ### Run without spending model tokens
 
@@ -77,8 +110,6 @@ responses. Inspect and redact them before sharing.
 ### Review real code
 
 Live execution requires the GitHub Copilot CLI to be installed and signed in.
-Your Copilot plan and organization policy must also entitle you to the models
-configured by the selected bundle; model availability depends on those settings.
 
 ```text
 # Review the current branch
@@ -90,6 +121,26 @@ roundtable review . --config inspectorx
 # Review an Azure DevOps pull request
 roundtable review --pr <azure-devops-pr-url>
 ```
+
+Local reviews use the committed branch diff. Commit staged or unstaged changes,
+and remove or ignore untracked files, before starting. Commits do not need to be
+pushed, and the repository does not need an `origin` remote.
+
+Every review runs from a detached snapshot managed by Roundtable, not from your
+checkout. Saved local sessions include the Git objects needed to replay that
+snapshot without the original repository.
+
+To review only new
+changes, use the session path printed by the previous completed review:
+
+```text
+roundtable review --pr <azure-devops-pr-url> --since-review <saved-session>
+```
+
+Omit `--since-review` for a full review. A delta verdict does not approve the whole
+PR or resolve earlier findings. Completed reviews print the copy-ready next command.
+See [consecutive reviews](docs/cli-reference.md#consecutive-reviews) for supported
+modes and baseline requirements.
 
 For a postmortem, `eval-pr` reviews a historical change as it existed before
 deployment, then publishes the saved result through an evaluation-only ADO
@@ -114,11 +165,8 @@ contract](docs/backends.md), and [provider contracts](docs/providers.md).
 ## Learn more
 
 - [Architecture](docs/architecture.md)
-- [Installation](docs/installation.md)
+- [Installation and updates](docs/installation.md)
 - [Azure DevOps integration](docs/azure-devops.md)
 - [CLI reference](docs/cli-reference.md)
 - [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [Code of Conduct](CODE_OF_CONDUCT.md)
-- [MIT License](LICENSE)
 - [Changelog](CHANGELOG.md)

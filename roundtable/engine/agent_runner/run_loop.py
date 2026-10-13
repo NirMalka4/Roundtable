@@ -58,9 +58,10 @@ from .diagnostics import run_notice, runtime_error, structured_diags
 from .model import AgentRunOutcome, AttemptDetail
 from .retry_feedback import strip_preamble, truncate_for_echo
 
-# Wall-clock budget for ONE attempt when the graph entry declares no ``timeout_seconds``.
-# A breach is terminal (``_handle_run_failure``): the attempt's partial work is
-# unrecoverable, so this is the point past which an agent's output is written off.
+# Wall-clock budget for ONE backend turn when the graph entry declares no
+# ``timeout_seconds``. A breach is terminal (``_handle_run_failure``): the turn's
+# partial work is unrecoverable, so this is the point past which an agent's output
+# is written off.
 DEFAULT_AGENT_TIMEOUT_S = 600.0
 
 
@@ -126,6 +127,7 @@ class _RunState:
     backend: Backend
     configuration: Configuration
     model: str
+    reasoning_effort: str | None
     add_dirs: list[str] | None
     timeout_s: float
     max_attempts: int
@@ -143,7 +145,6 @@ class _RunState:
     full_response: str = ""
     attempts: int = 0
     validation_attempts: int = 0
-    model_wait_retry_used: bool = False
     is_valid: bool = False
     last_error: str = ""
     last_errors: list[str] = field(default_factory=list)
@@ -186,9 +187,8 @@ class _RunState:
             result = self._invoke(payload)
             self._record_attempt(result)
             if not self._backend_turn_succeeded(result):
-                if self._handle_run_failure(result):
-                    break
-                continue
+                self._handle_run_failure(result)
+                break
             if self._handle_output(result):
                 break
         return self._finalize()
@@ -342,6 +342,7 @@ class _RunState:
         self.current_detail = AttemptDetail(
             attempt=self.attempts,
             model=self.model,
+            reasoning_effort=self.reasoning_effort,
             observed_model=", ".join((attempt_usage or EMPTY_USAGE).observed_models),
             outcome="",  # resolved by the branch that terminates this attempt
             retry_feedback=self.current_retained_retry_feedback,
@@ -440,8 +441,8 @@ class _RunState:
         self.usage_total = self.usage_total.merge(merge_usage)
         return merge_usage
 
-    def _handle_run_failure(self, result: RunResult) -> bool:
-        """Record a non-ok SDK result; retry one model-wait timeout in a fresh session."""
+    def _handle_run_failure(self, result: RunResult) -> None:
+        """Record a non-ok backend turn; every runtime failure is terminal."""
         phase = getattr(result, "timeout_phase", None)
         self.last_error = _backend_failure_reason(result)
         assert self.current_detail is not None
@@ -450,16 +451,10 @@ class _RunState:
             f"{self.last_error} (phase={phase})" if result.timed_out and phase else self.last_error
         )
         self.current_detail.errors = [runtime_error(self.current_detail.outcome, detail)]
-        if result.timed_out and phase == "model_wait" and not self.model_wait_retry_used:
-            self.model_wait_retry_used = True
-            self.resume_next = False
-            _log(f"{self.agent}: model-wait timeout — retrying once in a fresh session")
-            return False
         _log(
             f"{self.agent}: SDK run failed on model {self.model} — {detail} "
             f"(exit={result.exit_code}) — stopping retries"
         )
-        return True
 
     def _note_output_survived_backend_failure(self, result: RunResult) -> None:
         """Keep a faulting backend process visible once its output was accepted.
@@ -643,6 +638,7 @@ class _RunState:
             ),
             last_error=self.last_error,
             model=self.model,
+            reasoning_effort=self.reasoning_effort,
             observed_model=", ".join(self.usage_total.observed_models),
             tool_calls_total=self.total_tool_calls,
             tools_used=self.tools_used,
@@ -659,6 +655,7 @@ def run_agent_with_ovg(
     agent: str,
     context: str,
     model: str = "",
+    reasoning_effort: str | None = None,
     backend: Backend,
     configuration: Configuration,
     add_dirs: list[str] | None = None,
@@ -679,6 +676,9 @@ def run_agent_with_ovg(
     (``--no-session-reuse``) every validation attempt starts a fresh session and
     receives the full context plus the retained correction.
 
+    ``timeout_s`` is a hard deadline for each backend turn. Exceeding it terminates
+    the agent; only output-validation rejection or omission can start another turn.
+
     """
     state = _RunState(
         agent=agent,
@@ -686,6 +686,7 @@ def run_agent_with_ovg(
         backend=backend,
         configuration=configuration,
         model=model,
+        reasoning_effort=reasoning_effort,
         add_dirs=add_dirs,
         timeout_s=timeout_s,
         max_attempts=max_attempts,

@@ -36,6 +36,7 @@ class FakeResult:
     backend_outcome: BackendOutcome | None = None
     timeout_phase: str | None = None
     timeout_snapshot: list[dict] = field(default_factory=list)
+    token_usage: object | None = None
     submit_output: bool = True
 
     @property
@@ -84,10 +85,19 @@ _VALID_SECURITY = json.dumps(
 
 def test_first_attempt_success():
     run_fn = _runner([FakeResult(_VALID_SECURITY)])
-    out = run_agent_with_ovg(agent="Security", context="ctx", run_fn=run_fn)
+    out = run_agent_with_ovg(
+        agent="Security",
+        context="ctx",
+        model="gpt-5.6-sol",
+        reasoning_effort="high",
+        run_fn=run_fn,
+    )
     assert out.valid is True
     assert out.attempts == 1
     assert out.gate == "all"
+    assert out.model == "gpt-5.6-sol"
+    assert out.reasoning_effort == "high"
+    assert out.attempts_detail[0].reasoning_effort == "high"
     # Canonicalised JSON round-trips.
     assert json.loads(out.response)["findings"][0]["id"] == "S1"
 
@@ -586,55 +596,14 @@ def test_unclassified_run_failure_reports_an_unknown_cause():
     assert out.attempts_detail[0].backend_outcome is None
 
 
-def test_timeout_keeps_its_own_reported_reason():
-    # result_access matches this exact wording to say "timed out" rather than
-    # "the model run failed" — a classification label must not displace it.
-    run_fn = _runner(
-        [
-            FakeResult(
-                "",
-                exit_code=None,
-                timed_out=True,
-                timeout_phase="tool_running",
-                raw_stderr="deadline exceeded",
-                backend_outcome=BackendOutcome.TIMEOUT,
-            )
-        ]
-    )
-    out = run_agent_with_ovg(agent="Profiler_Intent", context="ctx", run_fn=run_fn)
-    assert out.last_error == TIMEOUT_ERROR
-    assert out.attempts_detail[0].errors[0]["message"] == f"{TIMEOUT_ERROR} (phase=tool_running)"
-
-
-def test_model_wait_timeout_retries_once_fresh_without_spending_ovg_budget():
-    run_fn = _runner(
-        [
-            FakeResult(
-                "",
-                exit_code=None,
-                timed_out=True,
-                timeout_phase="model_wait",
-                timeout_snapshot=[],
-            ),
-            FakeResult("not json"),
-            FakeResult(json.dumps({"intent_profile": {"a": 1}})),
-        ]
-    )
-    out = run_agent_with_ovg(agent="Profiler_Intent", context="ctx", run_fn=run_fn, max_attempts=2)
-    assert out.valid is True
-    assert out.attempts == 3
-    assert [d.outcome for d in out.attempts_detail] == [
-        "api_error",
-        "submission_missing",
-        "submission_valid",
-    ]
-    assert out.attempts_detail[0].timeout_phase == "model_wait"
-    assert run_fn.calls[0]["session_id"] != run_fn.calls[1]["session_id"]
-    assert run_fn.calls[2]["session_id"] == run_fn.calls[1]["session_id"]
-
-
-@pytest.mark.parametrize("phase", ["tool_running", "background_tool_wait", "cleanup", None])
-def test_non_model_or_ambiguous_timeout_never_retries(phase):
+@pytest.mark.parametrize(
+    "phase",
+    ["model_wait", "tool_running", "background_tool_wait", "cleanup", None],
+)
+def test_backend_timeout_is_terminal_and_retains_attempt_diagnostics(phase):
+    # A timeout phase classifies where the hard deadline expired; it never makes
+    # the failed backend turn eligible for a fresh-session retry.
+    usage = AgentUsage(output_tokens=17, rounds=2)
     run_fn = _runner(
         [
             FakeResult(
@@ -643,32 +612,41 @@ def test_non_model_or_ambiguous_timeout_never_retries(phase):
                 timed_out=True,
                 timeout_phase=phase,
                 timeout_snapshot=[{"name": "powershell", "shellId": "s", "activeAtTimeout": True}],
+                tool_call_count=1,
+                tools_used=["powershell"],
+                tool_calls=[{"name": "powershell", "args": {"command": "pytest"}}],
+                wall_clock_s=7.25,
+                token_usage=usage,
+                raw_stderr="deadline exceeded",
+                backend_outcome=BackendOutcome.TIMEOUT,
             ),
             FakeResult(json.dumps({"intent_profile": {"a": 1}})),
         ]
     )
     out = run_agent_with_ovg(agent="Profiler_Intent", context="ctx", run_fn=run_fn)
+
     assert out.valid is False
     assert out.attempts == 1
     assert len(run_fn.calls) == 1
-    assert out.last_error == "timeout"
-    assert out.attempts_detail[0].timeout_snapshot[0]["shellId"] == "s"
+    assert out.last_error == TIMEOUT_ERROR
+    assert out.tool_calls_total == 1
+    assert out.tools_used == ["powershell"]
+    assert out.usage == usage
+    assert out.wall_clock_ms_total == 7250.0
+
+    detail = out.attempts_detail[0]
+    assert detail.outcome == "api_error"
+    assert detail.backend_outcome == "timeout"
+    assert detail.timeout_phase == phase
+    assert detail.timeout_snapshot[0]["shellId"] == "s"
+    assert detail.tools_invoked == ["powershell"]
+    assert detail.tool_calls[0]["name"] == "powershell"
+    assert detail.usage == usage
+    assert detail.wall_clock_ms == 7250.0
     if phase:
-        assert f"phase={phase}" in out.attempts_detail[0].errors[0]["message"]
-
-
-def test_model_wait_timeout_is_retried_at_most_once():
-    run_fn = _runner(
-        [
-            FakeResult("", exit_code=None, timed_out=True, timeout_phase="model_wait"),
-            FakeResult("", exit_code=None, timed_out=True, timeout_phase="model_wait"),
-            FakeResult(json.dumps({"intent_profile": {"a": 1}})),
-        ]
-    )
-    out = run_agent_with_ovg(agent="Profiler_Intent", context="ctx", run_fn=run_fn)
-    assert out.valid is False
-    assert out.attempts == 2
-    assert len(run_fn.calls) == 2
+        assert detail.errors[0]["message"] == f"{TIMEOUT_ERROR} (phase={phase})"
+    else:
+        assert detail.errors[0]["message"] == TIMEOUT_ERROR
 
 
 def test_schema_backed_prose_is_never_accepted():

@@ -44,6 +44,22 @@ def test_model_binds_at_the_session_not_the_custom_agent() -> None:
     assert "model" not in kwargs["custom_agents"][0]
 
 
+def test_reasoning_effort_binds_at_the_session_not_the_custom_agent() -> None:
+    kwargs = build_session_kwargs(
+        agent="a",
+        prompt="body",
+        model="gpt-5.6-sol",
+        reasoning_effort="high",
+    )
+    assert kwargs["reasoning_effort"] == "high"
+    assert "reasoning_effort" not in kwargs["custom_agents"][0]
+
+
+def test_undeclared_reasoning_effort_leaves_the_choice_to_the_runtime() -> None:
+    kwargs = build_session_kwargs(agent="a", prompt="body", model="gpt-5.6-sol")
+    assert "reasoning_effort" not in kwargs
+
+
 def test_an_undeclared_model_leaves_the_choice_to_the_runtime() -> None:
     kwargs = build_session_kwargs(agent="a", prompt="body")
     assert "model" not in kwargs

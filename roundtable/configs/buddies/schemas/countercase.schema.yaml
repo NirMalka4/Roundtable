@@ -47,7 +47,18 @@ properties:
         - severity
         - evidence
         - anchors
+        - evidence_sources
         - remediation
+      allOf:
+        - if:
+            properties: {reachability: {const: demonstrated}}
+            required: [reachability]
+          then:
+            properties:
+              anchors:
+                contains:
+                  properties: {role: {const: reach}}
+                  required: [role]
       properties:
         id: {type: string, pattern: '^CC-\d{2}$', description: '`CC-NN`, zero-padded by position in the sorted list.'}
         title:
@@ -125,6 +136,9 @@ properties:
             - contains:
                 properties: {role: {const: defect}}
                 required: [role]
+            - contains:
+                properties: {role: {const: contract}}
+                required: [role]
           description: >-
             The finding's grounding: an ordered list of `{filePath,startLine,endLine,role}`. A
             `seed` and a `defect` entry are both REQUIRED and the contract rejects a finding
@@ -153,6 +167,35 @@ properties:
                   Every finding cites at least a `seed` and a
                   `defect`; they may be the same line cited twice only when the wrong result is
                   produced on the changed line itself.
+        evidence_sources:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: >-
+            Retention-safe provenance for this finding's facts. Keep the behavioral
+            proof in the contract, trace, counterexample, and anchors.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, basis, reference]
+            allOf:
+              - if:
+                  properties: {kind: {const: execution}}
+                  required: [kind]
+                then:
+                  properties: {basis: {const: executed}}
+                  required: [operation]
+                else:
+                  not: {required: [operation]}
+            properties:
+              kind:
+                type: string
+                enum: [repository_code, repository_test, repository_doc, execution, pull_request, history, work_item, wiki, dependency_graph, external_documentation]
+              basis: {type: string, enum: [inspected, retrieved, executed]}
+              reference: {type: string, minLength: 1, maxLength: 300}
+              startLine: {type: integer, minimum: 1}
+              endLine: {type: integer, minimum: 1}
+              operation: {type: string, enum: [test, coverage, build, typecheck]}
         remediation:
           type: object
           additionalProperties: false
@@ -293,6 +336,10 @@ examples:
           - {filePath: src/http/HttpClientWrapper.cs, startLine: 52, endLine: 52, role: defect}
           - {filePath: src/jobs/OrderSyncJob.cs, startLine: 88, endLine: 88, role: reach}
           - {filePath: src/http/RetryPolicy.cs, startLine: 31, endLine: 31, role: contract}
+        evidence_sources:
+          - {kind: repository_code, basis: inspected, reference: src/http/HttpClientWrapper.cs, startLine: 47, endLine: 52}
+          - {kind: repository_code, basis: inspected, reference: src/jobs/OrderSyncJob.cs, startLine: 88, endLine: 88}
+          - {kind: repository_code, basis: inspected, reference: src/http/RetryPolicy.cs, startLine: 31, endLine: 31}
         remediation:
           rationale: >-
             Treating zero as a real deadline creates an immediately cancelled token, so the
@@ -351,6 +398,10 @@ examples:
           - {filePath: src/http/HttpClientWrapper.cs, startLine: 63, endLine: 63, role: defect}
           - {filePath: src/web/PageController.cs, startLine: 29, endLine: 29, role: reach}
           - {filePath: test/http/ResponseHandlerTests.cs, startLine: 20, endLine: 20, role: contract}
+        evidence_sources:
+          - {kind: repository_code, basis: inspected, reference: src/http/HttpClientWrapper.cs, startLine: 61, endLine: 63}
+          - {kind: repository_code, basis: inspected, reference: src/web/PageController.cs, startLine: 29, endLine: 29}
+          - {kind: repository_test, basis: inspected, reference: test/http/ResponseHandlerTests.cs, startLine: 20, endLine: 20}
         remediation:
           rationale: >-
             Separating cancellation from HTTP failure prevents a cancelled read from being

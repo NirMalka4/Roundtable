@@ -192,9 +192,12 @@ def _check_agent(
     report = CoherenceReport()
     key = entry.key
 
+    if entry.output_schema is None and entry.ovg_gates is None:
+        return report
     if entry.output_schema is None or entry.ovg_gates is None:
         report.errors.append(
-            f"{key}: is_llm agent must declare both `output_schema` and `ovg_gates` "
+            f"{key}: schema-backed LLM must declare both `output_schema` and `ovg_gates`; "
+            "schema-less LLM must declare neither "
             f"(got output_schema={entry.output_schema!r}, ovg_gates={entry.ovg_gates!r})"
         )
         return report

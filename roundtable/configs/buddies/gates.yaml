@@ -25,6 +25,16 @@ gates:
     requires:
       - findings[].anchors[].filePath
 
+  # Every finding states which factual channels supplied its proof. Repository
+  # sources must resolve to its anchors; retrieved sources must resolve to an
+  # external anchor or a successful granted read.
+  evidence_provenance:
+    fn: evidence_provenance
+    default_level: error
+    default_hint: evidence_provenance
+    requires:
+      - findings[].evidence_sources
+
   # Enforced zero-drop for the Judge: every reviewer finding in the run (the
   # `upstream_finding_ids` universe the node handler injects) must be adjudicated by at
   # least one claim via its `source_finding_ids`. Replaces the consolidation dossier's
@@ -77,6 +87,7 @@ gates:
     default_hint: execution_backed_evidence
     requires:
       - findings[].evidence
+      - findings[].evidence_sources
 
   # A claim's disposition and severity form one adjudication cell. The backend derives
   # the release effect from that cell, and the aggregate verdict metadata from those
@@ -94,8 +105,9 @@ gates:
   # verification may legitimately cite an unchanged caller — the same reason
   # `grounded_anchors` warns rather than blocks.
   grounded_evidence:
-    fn: grounded_locations
+    fn: source_aware_evidence
     default_level: warn
     default_hint: grounded_evidence
     requires:
-      - claims[].evidence[].file
+      - claims[].evidence[].reference
+      - claims[].counter_evidence[].reference

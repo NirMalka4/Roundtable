@@ -289,17 +289,27 @@ def with_publication_footer(
     session_reference: str,
     *,
     source_agents: Sequence[str] = (),
+    reviewed_changes: str | None = None,
 ) -> str:
     footer = publication_footer(
         configuration,
         session_reference,
         source_agents=source_agents,
     )
-    suffix = f"\n\n---\n\n{footer}"
+    scope = f"\n\n<sub>{reviewed_changes}</sub>" if reviewed_changes else ""
+    suffix = f"{scope}\n\n---\n\n{footer}"
     if len(content) + len(suffix) <= _MAX_COMMENT_CHARS:
         return content.rstrip() + suffix
     keep = _MAX_COMMENT_CHARS - len(_TRUNCATION_MARKER) - len(suffix)
     return content[: max(0, keep)].rstrip() + _TRUNCATION_MARKER + suffix
+
+
+def with_summary_scope(content: str, scope: str, *, notices: Sequence[str] = ()) -> str:
+    block = "\n\n".join([f"**{scope}**", *notices])
+    heading = re.match(r"(?:<!-- [^\n]* -->\s*)*#{1,6} [^\n]+", content)
+    if heading is None:
+        return f"{block}\n\n{content}"
+    return f"{content[: heading.end()]}\n\n{block}{content[heading.end() :]}"
 
 
 def render_comment(
