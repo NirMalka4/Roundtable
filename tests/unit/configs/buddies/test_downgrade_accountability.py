@@ -75,13 +75,15 @@ def test_an_upheld_claim_may_publish_the_bound_that_set_its_severity() -> None:
         "reason": "The narrowing never reaches the destination although the caller is told it did.",
         "evidence": [
             {
-                "file": "src/Utils/RuleEqualityComparerForMerging.cs",
+                "source": "repository",
+                "reference": "src/Utils/RuleEqualityComparerForMerging.cs",
                 "start_line": 14,
                 "observation": "the equality method never reads the new restriction column",
                 "role": "defect",
             },
             {
-                "file": "src/Services/SqlOrgSuppressionRulesProvider.cs",
+                "source": "repository",
+                "reference": "src/Services/SqlOrgSuppressionRulesProvider.cs",
                 "start_line": 705,
                 "observation": "the caller retries the merge on the next synchronization pass",
                 "role": "verification",

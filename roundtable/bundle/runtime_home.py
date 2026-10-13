@@ -1,6 +1,6 @@
 """The user-home runtime tree root + a first-run migration off the legacy name.
 
-Every durable runtime artifact (session ``artifacts/``, the blobless ``clones/``
+Every durable runtime artifact (session ``artifacts/``, the managed ``clones/``
 cache, lease dotdirs) lives under ``~/<APP_HOME_DIRNAME>``. This module is the
 single place that resolves that root, and the one that renames a pre-rebrand
 ``~/InspectorX-py`` tree to the new location once, so an upgrading user keeps their

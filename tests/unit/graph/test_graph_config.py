@@ -234,6 +234,23 @@ def test_validate_deterministic_requires_resolvable_fn_and_no_llm_fields():
     assert "must not declare a model" in msg
 
 
+def test_validate_deterministic_rejects_reasoning_effort():
+    bad = (
+        wc.GraphEntry(
+            key="Det",
+            prompt_path="",
+            edges=(),
+            emoji="x",
+            kind="code",
+            code_fn="run_prescan",
+            reasoning_effort="high",
+        ),
+    )
+
+    with pytest.raises(ValueError):
+        _validate(bad)
+
+
 def test_validate_deterministic_requires_fn_set():
     bad = (
         wc.GraphEntry(

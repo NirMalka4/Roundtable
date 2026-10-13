@@ -138,11 +138,25 @@ def test_unwired_but_declared_gate_warns():
 # ── wiring completeness (ERROR) ──────────────────────────────────────────────
 
 
-def test_is_llm_agent_without_schema_is_an_error():
+def test_schema_less_llm_without_gates_is_coherent():
     finder = _entry(lambda e: True)
-    mutated = dataclasses.replace(finder, output_schema=None)
+    mutated = dataclasses.replace(finder, output_schema=None, ovg_gates=None)
     report = validate_ovg_coherence(_swap(mutated))
-    assert any(finder.key in e and "output_schema" in e for e in report.errors)
+
+    assert report.errors == []
+    assert report.warnings == []
+
+
+def test_llm_with_only_one_structured_output_declaration_is_an_error():
+    finder = _entry(lambda e: True)
+    without_schema = dataclasses.replace(finder, output_schema=None)
+    without_gates = dataclasses.replace(finder, ovg_gates=None)
+
+    schema_report = validate_ovg_coherence(_swap(without_schema))
+    gates_report = validate_ovg_coherence(_swap(without_gates))
+
+    assert any(finder.key in error and "declare both" in error for error in schema_report.errors)
+    assert any(finder.key in error and "declare both" in error for error in gates_report.errors)
 
 
 # ── reference integrity (ERROR): unknown gate + missing hint ─────────────────

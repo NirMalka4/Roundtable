@@ -54,6 +54,57 @@ def test_inspection_scripts_emit_structured_current_bundle_evidence(script, expe
     assert expected_key in payload
 
 
+def test_inspect_bundle_reports_static_runtime_and_node_contract_evidence():
+    result = _run(
+        "roundtable-add-agent/scripts/inspect_bundle.py",
+        "--config",
+        "buddies",
+        "--agent",
+        "redgreen",
+        "--json",
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    configuration = payload["configuration"]
+    node = payload["nodes"][0]
+
+    assert configuration["executor"] == "dag"
+    assert configuration["publisher"] == "azure_devops"
+    assert configuration["publisherDeclaration"] == {"field": "sink", "legacy": True}
+    assert configuration["sinkCardinality"] == "one"
+    assert configuration["plugins"]
+    assert payload["capabilityEvidence"] == {
+        "authenticated": False,
+        "mode": "static",
+        "sources": [
+            "roundtable.engine.NODE_HANDLERS",
+            "roundtable.capabilities.runtime_inventory",
+            "roundtable.mcp.mcp_servers",
+        ],
+    }
+    assert node["model"] == "gpt-5.6-sol"
+    assert node["reasoningEffort"] == "medium"
+    assert node["timeoutSeconds"] == 720
+    assert node["toolPolicy"] == {
+        "powershell": {
+            "detachedAllowed": False,
+            "invocationCapSeconds": 120,
+        },
+        "readPowershell": {"pollCapSeconds": 30},
+    }
+    assert node["mcp"] == []
+    assert set(node["downstream"]) == {
+        "AdjudicationInputs",
+        "Consolidation",
+        "RemediationInputs",
+    }
+    assert node["graphSink"] is False
+    assert node["terminal"] is False
+    assert node["schema"]["exampleStatus"] == "valid"
+    assert {"gate": "json_schema"} in node["ovgGates"]
+
+
 def test_inspect_bundle_reports_unknown_agent_as_a_usage_error():
     result = _run(
         "roundtable-add-agent/scripts/inspect_bundle.py",
@@ -163,7 +214,7 @@ def _scaffold_spec(root: Path) -> dict[str, object]:
         "root": str(root),
         "name": "generated",
         "executor": "dag",
-        "sink": None,
+        "publisher": None,
         "sink_cardinality": "one",
         "source": {"key": "Input", "emoji": "I"},
         "node": {
@@ -205,6 +256,7 @@ def test_scaffold_previews_then_writes_the_same_valid_configuration(tmp_path):
     assert preview["status"] == "preview"
     assert written["status"] == "written"
     assert loaded.name == "generated"
+    assert loaded.publisher is None
     assert loaded.domain_values is None
     assert [entry.key for entry in loaded.entries] == ["Input", "Result"]
     assert (root / "prompts" / "Reviewer" / "Agents" / "Result.agent.md").is_file()
@@ -236,6 +288,87 @@ def test_scaffold_previews_then_writes_the_same_valid_configuration(tmp_path):
     assert "roundtable review requires `domain_values` for severity and verdict" in review.stderr
 
 
+def test_scaffold_accepts_legacy_sink_but_emits_canonical_publisher(tmp_path):
+    module = _load(
+        "scaffold_config_legacy_sink",
+        "roundtable-add-config/scripts/scaffold_config.py",
+    )
+    spec = _scaffold_spec(tmp_path / "bundle")
+    spec["sink"] = spec.pop("publisher")
+
+    preview = module.scaffold(spec, write=False)
+
+    assert preview["configuration"]["publisher"] is None
+    assert "sink" not in preview["configuration"]
+
+
+def test_scaffold_rejects_publisher_and_legacy_sink_together(tmp_path):
+    module = _load(
+        "scaffold_config_ambiguous_publisher",
+        "roundtable-add-config/scripts/scaffold_config.py",
+    )
+    spec = _scaffold_spec(tmp_path / "bundle")
+    spec["sink"] = None
+
+    with pytest.raises(ValueError, match="both publisher and legacy sink"):
+        module.scaffold(spec, write=False)
+
+
+def test_scaffold_preserves_node_execution_and_capability_fields(tmp_path):
+    module = _load(
+        "scaffold_config_capabilities",
+        "roundtable-add-config/scripts/scaffold_config.py",
+    )
+    spec = _scaffold_spec(tmp_path / "bundle")
+    spec["node"].update(
+        reasoning_effort="medium",
+        timeout_seconds=900,
+        tools=["powershell", "read_powershell"],
+        tool_policy={
+            "powershell": {
+                "invocation_cap_seconds": 120,
+                "detached_allowed": False,
+            },
+            "read_powershell": {"poll_cap_seconds": 30},
+        },
+        mcp=[{"server": "ado-code-read", "usage": "Shared/MCP/ado-code-read.md"}],
+    )
+
+    preview = module.scaffold(spec, write=False)
+    entry = preview["configuration"]["agents"][1]
+
+    assert entry["reasoning_effort"] == "medium"
+    assert entry["timeout_seconds"] == 900
+    assert entry["tools"] == ["powershell", "read_powershell"]
+    assert entry["tool_policy"] == spec["node"]["tool_policy"]
+    assert entry["mcp"] == spec["node"]["mcp"]
+
+
+def test_scaffold_writes_schema_less_llm_and_mock_forwards_backend_text(tmp_path):
+    module = _load(
+        "scaffold_config_schema_less",
+        "roundtable-add-config/scripts/scaffold_config.py",
+    )
+    root = tmp_path / "bundle"
+    spec = _scaffold_spec(root)
+    spec["node"]["output_schema"] = None
+    spec["node"].pop("ovg_gates")
+
+    written = module.scaffold(spec, write=True, doctor_runner=module._doctor)
+    loaded = Configuration.from_file(root)
+    entry = loaded.by_key["Result"]
+
+    assert written["status"] == "written"
+    assert entry.output_schema is None
+    assert entry.ovg_gates is None
+    assert not (root / "schemas" / "Result.schema.yaml").exists()
+
+    result = Engine("mock").run(loaded, {"Input": "generic input"})
+
+    assert result.results["Result"].valid is True
+    assert result.results["Result"].response == '{"result":"sim:result"}'
+
+
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [
@@ -263,6 +396,45 @@ def test_scaffold_rejects_malformed_unsupported_and_missing_references(tmp_path,
     mutate(spec)
 
     with pytest.raises((ValueError, FileNotFoundError), match=message):
+        module.scaffold(spec, write=False)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (
+            lambda spec: spec["node"]["output_schema"]["examples"].__setitem__(0, {}),
+            "does not conform",
+        ),
+        (
+            lambda spec: spec["node"].update(ovg_gates=[{"gate": "claim_consistency"}]),
+            "must include json_schema",
+        ),
+        (
+            lambda spec: spec["node"].update(output_schema=None),
+            "schema-less spec.node must not declare ovg_gates",
+        ),
+        (
+            lambda spec: spec["node"].update(reasoning_effort="unbounded"),
+            "reasoning_effort",
+        ),
+        (
+            lambda spec: spec["node"].update(
+                tool_policy={"powershell": {"invocation_cap_seconds": 30}}
+            ),
+            "detached_allowed",
+        ),
+    ],
+)
+def test_scaffold_rejects_invalid_structured_and_execution_contracts(tmp_path, mutate, message):
+    module = _load(
+        f"scaffold_config_contract_{message[:4]}",
+        "roundtable-add-config/scripts/scaffold_config.py",
+    )
+    spec = _scaffold_spec(tmp_path / "bundle")
+    mutate(spec)
+
+    with pytest.raises(Exception, match=message):
         module.scaffold(spec, write=False)
 
 
@@ -334,8 +506,8 @@ def _scripts_importing_roundtable() -> list[Path]:
 
 def test_every_skill_script_can_import_roundtable_when_run_directly():
     """A skill script is launched by path, so its own directory — not the repo root —
-    lands on ``sys.path``. Each one that imports the package must therefore put the
-    root on the path itself; ``plan_review.py`` once did not and died on import.
+    lands on ``sys.path``. Repository-only scripts that import the package must therefore
+    put the source root on the path themselves. Installed skills use package CLI commands.
 
     A usage error is a pass: argparse only runs once the imports have succeeded.
     """

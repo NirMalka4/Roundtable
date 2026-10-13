@@ -38,6 +38,7 @@ from roundtable.runtime import get_agent_display_name
 
 from .claims import ClaimContext, build_contexts, evidence_items
 from .coverage import coverage_markdown, reviewer_coverage
+from .evidence_metrics import evidence_diversity_markdown
 from .judge_output import judge_payload as _judge_payload
 from .judge_output import parsed_outputs as _parsed_outputs
 from .peer_finding_index import build_peer_finding_index
@@ -396,6 +397,7 @@ class ClaimsReport:
         _render_header(lines, verdict, counts or derive_counts(claims), payload)
         _render_subject(lines, repo_name, source_branch)
         lines.extend(coverage_markdown(reviewer_coverage(session_results)))
+        lines.extend(evidence_diversity_markdown(outputs, get_agent_display_name))
 
         intents = _intent_lines(outputs)
         if intents:

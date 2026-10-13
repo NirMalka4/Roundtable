@@ -4,6 +4,7 @@ from .graph_snapshot import build_graph_snapshot
 from .prompt_dump import dump_session_prompts
 from .tool_redaction import (
     RetainedToolCalls,
+    execution_facts,
     redact_args,
     redact_tool_calls,
     retain_tool_calls,
@@ -19,6 +20,7 @@ __all__ = [
     "build_graph_snapshot",
     "build_usage_summary",
     "dump_session_prompts",
+    "execution_facts",
     "persist_session",
     "redact_args",
     "redact_tool_calls",

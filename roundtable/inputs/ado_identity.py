@@ -21,7 +21,6 @@ from dataclasses import dataclass, replace
 
 from roundtable.providers import ProviderId, RepositoryIdentity
 
-from ._gitexec import run_git
 from .pr_diff import _ado_auth_header, _build_ado_base_url
 from .pr_reference import PrReference, parse_ado_remote_url
 
@@ -56,16 +55,6 @@ class AdoIdentity:
             display_name=self.repo_name,
             extensions=extensions,
         )
-
-
-def _origin_remote_url(repo_path: str) -> str | None:
-    """Best-effort ``git remote get-url origin`` (None on any failure)."""
-    try:
-        res = run_git(["remote", "get-url", "origin"], repo_path, timeout=5.0, check=False)
-    except Exception:
-        return None
-    url = (res.stdout or "").strip()
-    return url or None
 
 
 def _resolve_repo_guid(
@@ -124,7 +113,6 @@ def build_identity(
 
 
 def resolve_ado_identities(
-    repo_path: str | None = None,
     *,
     remote_url: str | None = None,
     pr: PrReference | None = None,
@@ -133,10 +121,9 @@ def resolve_ado_identities(
     """Resolve the ADO identities for a review (0 or 1 today; a list leaves room
     for future multi-identity reviews).
 
-    Precedence: an explicit :class:`PrReference` (PR mode) → an explicit
-    ``remote_url`` → ``git remote get-url origin`` in ``repo_path`` (local mode).
-    Returns ``[]`` when no ADO remote can be derived (e.g. a GitHub repo) — the
-    caller decides whether that is fatal (PR mode) or tolerated (local mode).
+    Precedence: an explicit :class:`PrReference` (PR mode), then an explicit
+    ``remote_url``. Local committed snapshots do not call this provider adapter.
+    Returns ``[]`` when the explicit URL is not an ADO remote.
     """
     if pr is not None:
         return [
@@ -150,7 +137,7 @@ def resolve_ado_identities(
             )
         ]
 
-    url = remote_url or (_origin_remote_url(repo_path) if repo_path else None)
+    url = remote_url
     if not url:
         return []
     parsed = parse_ado_remote_url(url)

@@ -9,11 +9,15 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from roundtable.types import REVIEW_SCOPE_KEY, ReviewScope
+
 SCHEMA_VERSION = 1
+SUPPORTED_SCHEMA_VERSIONS = (1, 2)
 MAX_LABEL_LENGTH = 100
 LABEL_PREFIX = "Roundtable-v1-"
 METADATA_PREFIX = "<!-- Roundtable-Metadata:v1:"
-_METADATA_RE = re.compile(r"<!-- Roundtable-Metadata:v1:([A-Za-z0-9_-]+) -->")
+_METADATA_RE = re.compile(r"<!-- Roundtable-Metadata:v([0-9]+):([A-Za-z0-9_-]+) -->")
+_METADATA_COMMENT_RE = re.compile(r"<!-- Roundtable-Metadata:.*?(?:-->|$)", re.DOTALL)
 _TOKEN_RE = re.compile(r"[^a-z0-9]+")
 _PEP440_RE = re.compile(
     r"""(?ix)^
@@ -77,9 +81,25 @@ class AdoptionRecord:
     schema_version: int = SCHEMA_VERSION
     provider: str = "azure_devops"
     canonical_url: str | None = field(default=None, compare=False)
+    review_scope: ReviewScope | None = field(default=None, kw_only=True)
+
+    def _validate_version(self) -> None:
+        if (
+            type(self.schema_version) is not int
+            or self.schema_version not in SUPPORTED_SCHEMA_VERSIONS
+        ):
+            raise ValueError(f"unsupported review metadata schema {self.schema_version!r}")
+        if self.schema_version == 1:
+            if self.review_scope is not None:
+                raise ValueError("schema version 1 cannot carry reviewScope")
+        else:
+            if not isinstance(self.review_scope, ReviewScope):
+                raise ValueError("schema version 2 requires reviewScope")
+            self.review_scope.validate_snapshot(self.base_sha, self.source_sha)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        self._validate_version()
+        payload = {
             "schemaVersion": self.schema_version,
             "sessionId": self.session_id,
             "recordedAt": self.recorded_at,
@@ -101,6 +121,9 @@ class AdoptionRecord:
                 finding.to_dict() for finding in sorted(self.findings, key=_finding_sort_key)
             ],
         }
+        if self.review_scope is not None:
+            payload[REVIEW_SCOPE_KEY] = self.review_scope.to_dict()
+        return payload
 
     @classmethod
     def from_dict(cls, payload: object) -> AdoptionRecord:
@@ -126,20 +149,32 @@ class AdoptionRecord:
             "counts",
             "findings",
         }
+        version = payload.get("schemaVersion")
+        if type(version) is not int or version not in SUPPORTED_SCHEMA_VERSIONS:
+            raise ValueError(f"unsupported review metadata schema {version!r}")
+        scope = None
+        if version == 2:
+            required.add(REVIEW_SCOPE_KEY)
         if set(payload) != required:
-            raise ValueError("review metadata fields do not match schema version 1")
-        if payload["schemaVersion"] != SCHEMA_VERSION:
-            raise ValueError(f"unsupported review metadata schema {payload['schemaVersion']!r}")
+            raise ValueError(f"review metadata fields do not match schema version {version}")
+        if version == 2:
+            scope = ReviewScope.from_dict(payload[REVIEW_SCOPE_KEY])
+            scope.validate_snapshot(payload["baseSha"], payload["sourceSha"])
         string_fields = required - {
             "schemaVersion",
             "pullRequestId",
             "findingsAvailable",
             "counts",
             "findings",
+            REVIEW_SCOPE_KEY,
         }
         if any(not isinstance(payload[field], str) for field in string_fields):
             raise ValueError("review metadata string field has an invalid type")
-        if not isinstance(payload["pullRequestId"], int) or payload["pullRequestId"] <= 0:
+        if (
+            not isinstance(payload["pullRequestId"], int)
+            or payload["pullRequestId"] <= 0
+            or (version == 2 and isinstance(payload["pullRequestId"], bool))
+        ):
             raise ValueError("pullRequestId must be a positive integer")
         if payload["installationSource"] not in {"feed", "local"}:
             raise ValueError("installationSource must be feed or local")
@@ -180,6 +215,8 @@ class AdoptionRecord:
             findings_available=payload["findingsAvailable"],
             counts=tuple(sorted(counts.items())),
             findings=tuple(sorted(findings, key=_finding_sort_key)),
+            schema_version=version,
+            review_scope=scope,
         )
 
 
@@ -192,6 +229,7 @@ class AdoptionLabel:
     version: str
     configuration: str
     installation_source: str
+    schema_version: int = field(default=1, kw_only=True)
 
 
 def _finding_from_dict(payload: object) -> FindingRecord:
@@ -227,20 +265,41 @@ def canonical_record(record: AdoptionRecord) -> bytes:
 
 def encode_metadata_marker(record: AdoptionRecord) -> str:
     token = base64.urlsafe_b64encode(canonical_record(record)).decode("ascii").rstrip("=")
-    return f"{METADATA_PREFIX}{token} -->"
+    return f"<!-- Roundtable-Metadata:v{record.schema_version}:{token} -->"
+
+
+def metadata_marker_texts(text: str) -> list[str]:
+    """Extract individual carriers so one malformed marker does not hide other runs."""
+    return [match.group(0) for match in _METADATA_COMMENT_RE.finditer(text or "")]
+
+
+def strip_metadata_markers(text: str) -> str:
+    """Replace recognized v1/v2 carriers, leaving unsupported versions untouched."""
+    return re.sub(
+        r"<!-- Roundtable-Metadata:v[12]:.*?(?:-->|$)", "", text, flags=re.DOTALL
+    ).rstrip()
 
 
 def parse_metadata_markers(text: str) -> list[AdoptionRecord]:
     records: list[AdoptionRecord] = []
-    for match in _METADATA_RE.finditer(text or ""):
-        token = match.group(1)
+    markers = metadata_marker_texts(text)
+    for marker in markers:
+        match = _METADATA_RE.fullmatch(marker)
+        if match is None:
+            raise ValueError("invalid Roundtable metadata marker syntax")
+        version = int(match.group(1))
+        if version not in SUPPORTED_SCHEMA_VERSIONS:
+            raise ValueError(f"unsupported Roundtable metadata marker version {version}")
+        token = match.group(2)
         try:
             raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
             payload = json.loads(raw.decode("utf-8"))
             record = ReviewRecord.from_dict(payload)
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as err:
             raise ValueError(f"invalid Roundtable metadata marker: {err}") from err
-        if encode_metadata_marker(record) != match.group(0):
+        if record.schema_version != version:
+            raise ValueError("Roundtable metadata marker and schema version disagree")
+        if encode_metadata_marker(record) != marker:
             raise ValueError("Roundtable metadata marker is not canonical")
         records.append(record)
     if "Roundtable-Metadata:" in (text or "") and not records:
@@ -263,7 +322,11 @@ def encode_label(
     installation_source: str,
     *,
     graph_config_sha: str,
+    schema_version: int = 1,
 ) -> str:
+    if type(schema_version) is not int or schema_version not in SUPPORTED_SCHEMA_VERSIONS:
+        raise ValueError(f"unsupported adoption label schema {schema_version!r}")
+    prefix = f"Roundtable-v{schema_version}-"
     clean_version = (version or "").strip()
     if not is_pep440_version(clean_version):
         raise ValueError(f"version is not PEP 440: {version!r}")
@@ -271,7 +334,7 @@ def encode_label(
         raise ValueError("installation source must be feed or local")
     config = normalize_configuration_name(configuration_name)
     suffix = f"-{installation_source}"
-    available = MAX_LABEL_LENGTH - len(LABEL_PREFIX) - len(clean_version) - len(suffix) - 1
+    available = MAX_LABEL_LENGTH - len(prefix) - len(clean_version) - len(suffix) - 1
     if available < 1:
         raise ValueError("version leaves no room for a configuration label")
     if len(config) > available:
@@ -280,13 +343,16 @@ def encode_label(
             fingerprint = hashlib.sha256(graph_config_sha.encode("utf-8")).hexdigest()[:12]
         readable = config[: max(1, available - len(fingerprint) - 1)].rstrip("-")
         config = f"{readable}-{fingerprint}"
-    return f"{LABEL_PREFIX}{clean_version}-{config}{suffix}"
+    return f"{prefix}{clean_version}-{config}{suffix}"
 
 
 def parse_label(name: str) -> AdoptionLabel | None:
     value = (name or "").strip()
-    if value.startswith(LABEL_PREFIX):
-        body = value[len(LABEL_PREFIX) :]
+    for schema_version in SUPPORTED_SCHEMA_VERSIONS:
+        prefix = f"Roundtable-v{schema_version}-"
+        if not value.startswith(prefix):
+            continue
+        body = value[len(prefix) :]
         current = _CANONICAL_CURRENT_LABEL_RE.fullmatch(body)
         if current is None:
             return None
@@ -295,6 +361,7 @@ def parse_label(name: str) -> AdoptionLabel | None:
             current.group("version"),
             current.group("configuration"),
             current.group("source"),
+            schema_version=schema_version,
         )
     return None
 
@@ -305,9 +372,10 @@ def compact_summary(record: AdoptionRecord) -> str:
         if record.findings_available
         else "finding projection unavailable"
     )
+    scope_text = f"{record.review_scope.kind} review · " if record.review_scope is not None else ""
     return (
         "### Roundtable review recorded\n"
-        f"{record.verdict} · {finding_text} · {record.configuration_name} · "
+        f"{scope_text}{record.verdict} · {finding_text} · {record.configuration_name} · "
         f"Roundtable {record.tool_version}"
     )
 

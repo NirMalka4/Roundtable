@@ -40,7 +40,8 @@ _GROUNDED_REJECTION: dict[str, Any] = {
     "reason": "The allocation cannot be felt: the same iteration already issues a database round trip.",
     "evidence": [
         {
-            "file": "src/data/SearchService.cs",
+            "source": "repository",
+            "reference": "src/data/SearchService.cs",
             "start_line": 55,
             "observation": "each iteration awaits ExecuteReaderAsync before building its row",
             "role": "contradiction",
@@ -48,7 +49,8 @@ _GROUNDED_REJECTION: dict[str, Any] = {
     ],
     "counter_evidence": [
         {
-            "file": "src/data/SearchService.cs",
+            "source": "repository",
+            "reference": "src/data/SearchService.cs",
             "start_line": 57,
             "observation": "a new List is constructed per order, so allocations grow with result size",
         }

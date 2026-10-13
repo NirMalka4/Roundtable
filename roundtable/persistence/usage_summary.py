@@ -156,7 +156,8 @@ def _agent_row(key: str, oc: Any) -> dict[str, Any]:
     tools = _tools_used(oc)
     model = _get(oc, "model", "model", "")
     observed = _get(oc, "observed_model", "observedModel", "")
-    return {
+    reasoning_effort = _get(oc, "reasoning_effort", "reasoningEffort")
+    row = {
         "agent": key,
         "valid": bool(_get(oc, "valid", "valid", False)),
         "gate": _get(oc, "gate", "gate"),
@@ -173,6 +174,9 @@ def _agent_row(key: str, oc: Any) -> dict[str, Any]:
         "toolCount": len(tools),
         "attemptsDetail": [_attempt_row(a) for a in _attempts_detail(oc)],
     }
+    if reasoning_effort:
+        row["reasoningEffort"] = reasoning_effort
+    return row
 
 
 def _attempt_row(ad: Any) -> dict[str, Any]:
@@ -217,6 +221,9 @@ def _attempt_row(ad: Any) -> dict[str, Any]:
         **_billing_metrics(usage),
         **_token_metrics(usage),
     }
+    reasoning_effort = _attempt_field(ad, "reasoning_effort", "reasoningEffort")
+    if reasoning_effort:
+        row["reasoningEffort"] = reasoning_effort
     if warnings:
         row["warnings"] = [dict(warning) for warning in warnings]
     retry_feedback = _attempt_field(ad, "retry_feedback", "retryFeedback", "")

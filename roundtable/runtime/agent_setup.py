@@ -13,6 +13,7 @@ filesystem walk of the bundle. Each `is_llm` entry declares:
         - Shared/InputAwareness.md
         - Shared/ContextAwareness.md
     model: gpt-5.6-sol                                # one SDK model
+    reasoning_effort: high                            # optional SDK session effort
     mcp:                                              # optional, opt-in MCP wiring
       - server: ado-work-items                        #   registry server + optional
         usage: Shared/MCP/ado.work-items.md           #   per-role usage policy file
@@ -162,6 +163,7 @@ class NativeAgentFields:
     tools: tuple[str, ...] | None = None
     tool_policy: ToolPolicy | None = None
     model: str = ""
+    reasoning_effort: str | None = None
     mcp_servers: dict[str, dict] | None = None
 
 
@@ -177,6 +179,7 @@ def _native_agent_fields(entry: Any, bundle_root: Path) -> NativeAgentFields:
         tools=entry.tools,
         tool_policy=entry.tool_policy,
         model=entry.model,
+        reasoning_effort=entry.reasoning_effort,
     )
 
 
@@ -337,6 +340,7 @@ def validate_agents(
     errors: list[str] = []
     warnings: list[str] = []
     unavailable_models: dict[str, list[str]] = {}
+    unsupported_reasoning_efforts: dict[tuple[str, str], list[str]] = {}
     unknown_builtin_tools: dict[str, list[str]] = {}
     declared_always_on_tools: dict[str, list[str]] = {}
     if runtime_capabilities is None:
@@ -378,6 +382,24 @@ def validate_agents(
             errors.append(f"{entry.key}: declares no `model` in agent_graph.yaml")
         elif available_models is not None and entry.model not in available_models:
             unavailable_models.setdefault(entry.model, []).append(entry.key)
+        if (
+            runtime_capabilities is not None
+            and entry.model
+            and entry.model in runtime_capabilities.model_ids
+            and entry.reasoning_effort
+        ):
+            supported = runtime_capabilities.reasoning_efforts_by_model.get(entry.model)
+            advertises_support = (
+                entry.model in runtime_capabilities.reasoning_effort_supported_models
+            )
+            if (
+                not advertises_support
+                or supported is None
+                or entry.reasoning_effort not in supported
+            ):
+                unsupported_reasoning_efforts.setdefault(
+                    (entry.model, entry.reasoning_effort), []
+                ).append(entry.key)
         if not entry.prompt_path:
             continue  # promptless handled by validate_graph_config
         # Layer 2: instructions + every shared_context file must exist (else the
@@ -481,6 +503,17 @@ def validate_agents(
             "models unavailable to the current Copilot account: "
             f"{affected}. IDs returned by models.list: {sorted(available_models or ())}. "
             f"{capability_provenance}"
+        )
+
+    if unsupported_reasoning_efforts:
+        affected = "; ".join(
+            f"`{model}` / `{effort}` used by {sorted(nodes)}"
+            for (model, effort), nodes in sorted(unsupported_reasoning_efforts.items())
+        )
+        errors.append(
+            "unsupported or unprovable model/reasoning-effort declarations: "
+            f"{affected}. Explicit effort requires the active SDK model catalog to "
+            f"advertise that exact pair. {capability_provenance}"
         )
 
     errors.extend(_validate_agent_identity(entries))

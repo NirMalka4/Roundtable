@@ -77,7 +77,15 @@ class _ProbeClient:
             self.models_barrier.wait(timeout=5)
         if self.list_error is not None:
             raise self.list_error
-        return [SimpleNamespace(id=model) for model in self.models]
+        return [
+            SimpleNamespace(
+                id=model,
+                capabilities=SimpleNamespace(supports=SimpleNamespace(reasoning_effort=True)),
+                supported_reasoning_efforts=["medium", "high"],
+                default_reasoning_effort="medium",
+            )
+            for model in self.models
+        ]
 
     async def create_session(self, **kwargs: Any) -> _ProbeSession:
         self.session_kwargs.append(kwargs)
@@ -150,6 +158,8 @@ def test_cache_miss_probes_exactly_twice_then_cache_hit_creates_no_sessions(
     assert first.tool_source == "probe"
     assert second.tool_source == "cache"
     assert first.model_ids == second.model_ids == {"gpt-5.6-sol"}
+    assert first.reasoning_effort_supported_models == {"gpt-5.6-sol"}
+    assert first.reasoning_efforts_by_model == {"gpt-5.6-sol": frozenset({"medium", "high"})}
     assert [client.lifecycle for client in clients] == [
         ["start", "list_models", "stop"],
         ["start", "list_models", "stop"],

@@ -39,8 +39,8 @@ def test_provenance_records_the_executing_host() -> None:
 @pytest.mark.parametrize(
     ("system", "node"),
     [
-        ("Windows", "PRIVATE-USER-DEV"),
-        ("Darwin", "private-user-mac.local"),
+        ("Windows", "NIRMALKA-DEV"),
+        ("Darwin", "Nirmals-MacBook-Pro.local"),
         ("Linux", "ubuntu-ci-01"),
     ],
 )

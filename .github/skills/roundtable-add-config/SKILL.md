@@ -12,6 +12,7 @@ through `Engine.run(configuration, inputs)`.
 
 | File | Read when |
 | --- | --- |
+| `references/team-design-and-evaluation.md` | Required before choosing topology, roles, models, or verification depth. |
 | `references/configuration-contract.md` | Before designing topology, files, or execution. |
 | `references/scaffold-spec.md` | Before invoking the scaffolder. |
 
@@ -29,23 +30,33 @@ publishing behavior.
 
 ## Workflow
 
-1. Establish whether the configuration serves the review CLI or direct `Engine` use. Define
-   external input keys, the domain result, and whether report projection/publishing is required.
-2. Start with one source, one consumer/sink, `executor: dag`, and explicit `sink_cardinality`. Add
-   projector, report, sink, or plugins only when the result contract requires them.
-3. Write the explicit scaffold spec. Preview it, inspect every generated path and graph value, then
+1. Establish whether the configuration serves the review CLI or direct `Engine` use. Define the
+   external inputs, one observable domain result, and whether projection, reporting, or publishing
+   is required.
+2. Start with the minimum topology. Complete the role-admission table for every additional node;
+   reject persona-only duplication. Predeclare the verification tier and success criteria before
+   choosing models or running comparisons.
+3. Start with one source, one consumer, `executor: dag`, canonical `publisher`, and explicit
+   `sink_cardinality`. Add projectors, reports, publishers, or plugins only when the result contract
+   requires them. `sink` is a compatibility alias, not the preferred authoring term.
+4. Write the explicit scaffold spec. Preview it, inspect every generated path and graph value, then
    use `--write`.
-4. Add each LLM node through `roundtable-add-agent`.
-5. Load the result with `Configuration.from_file`; run
-   `roundtable doctor --config <bundle>`.
-6. Execute a deterministic smoke:
+5. Add each LLM node through `roundtable-add-agent`.
+6. Load the result with `Configuration.from_file`; run deterministic
+   `roundtable doctor --static --config <bundle>`. Run default authenticated doctor only when the
+   task requires evidence that declared models and tools are currently supported.
+7. Execute a deterministic mock assertion:
 
    ```python
    configuration = Configuration.from_file(bundle)
    result = Engine("mock").run(configuration, {source_key: source_value})
+   assert result.results[result_key].valid
+   assert result.results[result_key].response == expected_response
    ```
 
-7. Run focused tests and `python scripts/gates.py`.
+8. Run focused tests and `python scripts/gates.py`. For production topology or model-profile
+   changes, run the predeclared comparative qualification only after deterministic validation and
+   explicit user approval.
 
 ## Hard rules
 
@@ -53,6 +64,11 @@ publishing behavior.
 - Do not teach `ROUNDTABLE_CONFIG_ROOT` as the authoring boundary; pass roots and configurations
   explicitly.
 - Add plugins only for domain behavior that graph/schema/gates cannot express.
+- Do not add a node because its persona, model name, or nominal expertise differs. Require a
+  distinct objective, proof obligation, evidence channel, tool/context need, or downstream
+  decision.
+- Do not use free-form agent conversation where a declared state transition and typed or
+  deterministic contract can express the workflow.
 - Do not create `enums.yaml` or impose review terms on a generic graph. Add optional
   `domain_values` only for an invoked run feature that needs ordered values, reusing an existing
   schema vocabulary when available.

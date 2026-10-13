@@ -1,64 +1,37 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from roundtable.review_skill import (
-    METADATA_FILE,
-    install,
-    status,
-    uninstall,
+from roundtable.review_skill_runtime import (
+    ADDRESS_BY_ADJUDICATION,
+    claim_brief,
+    runtime_argv,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
-PROJECT_SKILL = ROOT / ".github" / "skills" / "roundtable-review"
-PACKAGED_SKILL = ROOT / "roundtable" / "skills" / "roundtable-review"
-PLANNER = PROJECT_SKILL / "scripts" / "plan_review.py"
-BRIEFER = PROJECT_SKILL / "scripts" / "brief_verdict.py"
+
+
+def _run_skill_command(command: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "roundtable.cli", "skill", command, *args],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
 
 
 def _run_planner(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, str(PLANNER), *args],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    return _run_skill_command("plan-review", *args)
 
 
 def _run_brief(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, str(BRIEFER), *args],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-
-
-def _load_briefer():
-    """Import the brief script as a module so its tables can be pinned directly.
-
-    Bytecode writing is suppressed: the skill tree is mirrored byte-for-byte into the
-    package, so a stray ``__pycache__`` here would make the two copies differ.
-    """
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("brief_verdict", BRIEFER)
-    module = importlib.util.module_from_spec(spec)
-    previous = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = previous
-    return module
+    return _run_skill_command("brief-verdict", *args)
 
 
 def _committed_repo(path: Path) -> Path:
@@ -79,7 +52,9 @@ def test_planner_emits_exact_buddies_argv_for_every_supported_mode(tmp_path):
     fetch = str(repo.resolve())
     normalized_fetch = repo.resolve().as_uri().lower()
     replay_context = {
-        "version": 1,
+        "version": 3,
+        "producerVersion": "4.8.1",
+        "gitPolicyVersion": 1,
         "repository": {
             "name": "repo",
             "fetchUrl": fetch,
@@ -92,12 +67,12 @@ def test_planner_emits_exact_buddies_argv_for_every_supported_mode(tmp_path):
             "sourceBranch": "feature",
             "baseBranch": "main",
         },
-        "adoIdentities": [],
+        "providerIdentities": [],
         "changedFiles": ["tracked.txt"],
         "sessionHeader": "",
         "workspacePath": str(repo),
         "hintArtifact": None,
-        "workspaceOverlay": None,
+        "objectBundle": None,
     }
     (session / "replay-context.json").write_text(json.dumps(replay_context), encoding="utf-8")
     for name in ("source-payloads.json", "configuration.json", "trace.json"):
@@ -107,7 +82,7 @@ def test_planner_emits_exact_buddies_argv_for_every_supported_mode(tmp_path):
         (
             ("--pr", "https://dev.azure.com/org/project/_git/repo/pullrequest/42"),
             [
-                "roundtable",
+                *runtime_argv(),
                 "review",
                 "--pr",
                 "https://dev.azure.com/org/project/_git/repo/pullrequest/42",
@@ -121,7 +96,7 @@ def test_planner_emits_exact_buddies_argv_for_every_supported_mode(tmp_path):
                 "https://contoso.visualstudio.com/project/_git/repo/pullRequest/43",
             ),
             [
-                "roundtable",
+                *runtime_argv(),
                 "review",
                 "--pr",
                 "https://contoso.visualstudio.com/project/_git/repo/pullRequest/43",
@@ -130,22 +105,9 @@ def test_planner_emits_exact_buddies_argv_for_every_supported_mode(tmp_path):
             ],
         ),
         (
-            ("--pr", "42", "--repo", str(repo), "--publish"),
-            [
-                "roundtable",
-                "review",
-                str(repo.resolve()),
-                "--pr",
-                "42",
-                "--publish",
-                "--config",
-                "buddies",
-            ],
-        ),
-        (
             ("--repo", str(repo), "--base", "origin/main"),
             [
-                "roundtable",
+                *runtime_argv(),
                 "review",
                 str(repo.resolve()),
                 "--base-branch",
@@ -157,7 +119,7 @@ def test_planner_emits_exact_buddies_argv_for_every_supported_mode(tmp_path):
         (
             ("--repo", str(repo)),
             [
-                "roundtable",
+                *runtime_argv(),
                 "review",
                 str(repo.resolve()),
                 "--config",
@@ -167,7 +129,7 @@ def test_planner_emits_exact_buddies_argv_for_every_supported_mode(tmp_path):
         (
             ("--input-from", str(session)),
             [
-                "roundtable",
+                *runtime_argv(),
                 "review",
                 "--input-from",
                 str(session.resolve()),
@@ -186,7 +148,16 @@ def test_planner_emits_exact_buddies_argv_for_every_supported_mode(tmp_path):
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
-        (("--pr", "42"), "numeric PR ID requires --repo"),
+        (("--pr", "42"), "--pr must be a full Azure DevOps PR URL"),
+        (
+            (
+                "--pr",
+                "https://dev.azure.com/org/project/_git/repo/pullrequest/42",
+                "--repo",
+                ".",
+            ),
+            "a PR URL must not be combined with --repo",
+        ),
         (
             (
                 "--pr",
@@ -235,19 +206,71 @@ def test_planner_rejects_dirty_repo_and_non_pr_publish(tmp_path):
     assert "--publish is supported only for PR reviews" in result.stderr
 
 
-def test_project_skill_and_packaged_mirror_are_byte_identical():
-    project = {
-        path.relative_to(PROJECT_SKILL): path.read_bytes()
-        for path in PROJECT_SKILL.rglob("*")
-        if path.is_file()
+def test_planner_preserves_explicit_incremental_baseline_and_full_override(tmp_path):
+    session = tmp_path / "baseline"
+    session.mkdir()
+    replay = {
+        "version": 3,
+        "producerVersion": "4.8.1",
+        "gitPolicyVersion": 1,
+        "repository": {
+            "name": "ExampleRepo",
+            "fetchUrl": "https://dev.azure.com/contoso/ExampleProject/_git/ExampleRepo",
+            "normalizedRemoteUrl": "dev.azure.com/contoso/exampleproject/examplerepo",
+        },
+        "revision": {
+            "mode": "pr",
+            "sourceSha": "a" * 40,
+            "baseSha": "b" * 40,
+            "sourceBranch": "feature",
+            "baseBranch": "main",
+        },
+        "providerIdentities": [],
+        "changedFiles": [],
+        "sessionHeader": "",
+        "workspacePath": str(tmp_path),
+        "hintArtifact": None,
+        "objectBundle": None,
     }
-    packaged = {
-        path.relative_to(PACKAGED_SKILL): path.read_bytes()
-        for path in PACKAGED_SKILL.rglob("*")
-        if path.is_file()
-    }
+    (session / "replay-context.json").write_text(json.dumps(replay), encoding="utf-8")
+    for name in ("source-payloads.json", "trace.json", "configuration.json"):
+        (session / name).write_text("{}", encoding="utf-8")
+    url = "https://dev.azure.com/contoso/ExampleProject/_git/ExampleRepo/pullrequest/42"
+    incremental = _run_planner("--pr", url, "--since-review", str(session))
+    assert incremental.returncode == 0, incremental.stderr
+    assert json.loads(incremental.stdout)["argv"] == [
+        *runtime_argv(),
+        "review",
+        "--pr",
+        url,
+        "--since-review",
+        str(session.resolve()),
+        "--config",
+        "buddies",
+    ]
+    full = _run_planner("--pr", url)
+    assert full.returncode == 0
+    assert json.loads(full.stdout)["argv"] == [
+        *runtime_argv(),
+        "review",
+        "--pr",
+        url,
+        "--config",
+        "buddies",
+    ]
+    replay_attempt = _run_planner("--input-from", str(session), "--since-review", str(session))
+    assert replay_attempt.returncode == 2
+    assert replay_attempt.stdout == ""
 
-    assert packaged == project
+
+def test_skill_commands_reject_runtime_version_mismatch():
+    url = "https://dev.azure.com/contoso/ExampleProject/_git/ExampleRepo/pullrequest/42"
+
+    result = _run_planner("--expected-version", "0.0.0", "--pr", url)
+
+    assert result.returncode != 0
+    assert "runtime-mismatch" in result.stderr
+    assert result.stdout == ""
 
 
 def _claim(
@@ -324,6 +347,23 @@ def test_brief_verdict_reports_the_runs_derived_label_and_counts(tmp_path):
     assert brief["verdict"]["counts"] == counts
 
 
+def test_brief_qualifies_incremental_approval_without_combining_prior_findings(tmp_path):
+    from roundtable.types import ReviewScope, opaque_run_id
+
+    session = tmp_path / "session"
+    session.mkdir()
+    trace = _trace([], label="APPROVE")
+    scope = ReviewScope("incremental", "a" * 40, "two-dot", "a" * 40, opaque_run_id("R1"))
+    trace["subject"] = {"sourceSha": "b" * 40, "reviewScope": scope.to_dict()}
+    (session / "trace.json").write_text(json.dumps(trace), encoding="utf-8")
+    result = _run_brief(str(session))
+    assert result.returncode == 0, result.stderr
+    brief = json.loads(result.stdout)
+    assert brief["verdict"]["label"] == "APPROVE"
+    assert brief["reviewScope"] == scope.to_dict()
+    assert brief["claims"] == []
+
+
 @pytest.mark.parametrize(("missing", "expected"), [("verdict", "label"), ("counts", "counts")])
 def test_brief_verdict_refuses_a_session_without_a_derived_verdict(tmp_path, missing, expected):
     session = tmp_path / "session"
@@ -365,14 +405,13 @@ def test_brief_verdict_address_map_covers_exactly_the_adjudicated_pairs():
     """
     from roundtable.configs.buddies.plugins.verdict import RULING_MATRIX
 
-    briefer = _load_briefer()
     adjudicated = {
         (disposition, severity)
         for disposition, severities in RULING_MATRIX.items()
         for severity in severities
     }
 
-    assert set(briefer.ADDRESS_BY_ADJUDICATION) == adjudicated
+    assert set(ADDRESS_BY_ADJUDICATION) == adjudicated
 
 
 def test_brief_verdict_reads_no_field_the_judge_schema_forbids():
@@ -383,8 +422,7 @@ def test_brief_verdict_reads_no_field_the_judge_schema_forbids():
     schema = yaml.safe_load(schema_path.read_text(encoding="utf-8"))
     defined = set(schema["properties"]["claims"]["items"]["properties"])
 
-    briefer = _load_briefer()
-    brief = briefer._claim_brief(_claim("J-01", "upheld", "medium"))
+    brief = claim_brief(_claim("J-01", "upheld", "medium"))
     read_keys = {
         "primary_source_finding_id" if key == "primarySourceFindingId" else key for key in brief
     }
@@ -397,85 +435,3 @@ def test_brief_verdict_rejects_incomplete_session(tmp_path):
 
     assert result.returncode == 2
     assert "could not read completed session trace" in result.stderr
-
-
-def test_install_status_and_uninstall_protect_divergence(tmp_path):
-    destination = tmp_path / "override" / "roundtable-review"
-
-    assert status(destination)["status"] == "absent"
-    assert install(destination)["status"] == "current"
-    metadata = json.loads((destination / METADATA_FILE).read_text(encoding="utf-8"))
-    assert metadata["packageVersion"]
-    assert len(metadata["contentHash"]) == 64
-
-    metadata["packageVersion"] = "0.0.0"
-    (destination / METADATA_FILE).write_text(json.dumps(metadata), encoding="utf-8")
-    assert status(destination)["status"] == "stale"
-    assert install(destination)["status"] == "current"
-
-    with (destination / "SKILL.md").open("a", encoding="utf-8") as handle:
-        handle.write("\nlocal edit\n")
-    assert status(destination)["status"] == "diverged"
-    with pytest.raises(ValueError, match="diverged"):
-        install(destination)
-    with pytest.raises(ValueError, match="diverged"):
-        uninstall(destination)
-
-    assert uninstall(destination, force=True)["status"] == "absent"
-
-
-def test_forced_uninstall_is_idempotent_when_skill_is_absent(tmp_path):
-    destination = tmp_path / "missing" / "roundtable-review"
-
-    assert uninstall(destination, force=True)["status"] == "absent"
-
-
-def test_install_restores_previous_skill_if_atomic_swap_fails(tmp_path, monkeypatch):
-    destination = tmp_path / "roundtable-review"
-    install(destination)
-    metadata_path = destination / METADATA_FILE
-    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    metadata["packageVersion"] = "0.0.0"
-    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
-    original_replace = os.replace
-
-    def fail_new_install(source, target):
-        if (
-            Path(target) == destination
-            and Path(source).name.startswith(".roundtable-review-")
-            and Path(source).name != ".roundtable-review-backup"
-        ):
-            raise OSError("deliberate swap failure")
-        original_replace(source, target)
-
-    monkeypatch.setattr(os, "replace", fail_new_install)
-
-    with pytest.raises(OSError, match="deliberate swap failure"):
-        install(destination)
-    assert status(destination)["status"] == "stale"
-
-
-def test_review_skill_cli_uses_destination_override(tmp_path):
-    destination = tmp_path / "cli-skill"
-
-    states = []
-    for command in ("status-review", "install-review", "status-review", "uninstall-review"):
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "roundtable.cli",
-                "skill",
-                command,
-                "--destination",
-                str(destination),
-            ],
-            cwd=ROOT,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr
-        states.append(json.loads(result.stdout)["status"])
-
-    assert states == ["absent", "current", "current", "absent"]

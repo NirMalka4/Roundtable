@@ -1,15 +1,13 @@
-"""remote_url: normalize a git remote URL into a stable discovery key.
+"""Normalize a Git remote URL into a stable managed-cache identity.
 
-Repo discovery must match a reviewed repo to a local clone by *remote identity*,
-never by folder name (two unrelated folders can share a name; one repo can live
-under many names). The same remote is written many ways — HTTPS vs SSH, with or
+The same remote is written many ways — HTTPS vs SSH, with or
 without a ``.git`` suffix, mixed-case host, embedded credentials, a trailing
 slash. Azure DevOps additionally serves every repo under two hosts —
 ``dev.azure.com`` and the older ``{org}.visualstudio.com``.
 :func:`normalize_remote_url` collapses all of those to one canonical string so
 ``https://user@Dev.Azure.com/org/proj/_git/Repo.git``,
 ``git@ssh.dev.azure.com:v3/org/proj/Repo`` and
-``https://org.visualstudio.com/proj/_git/Repo`` compare equal.
+``https://org.visualstudio.com/proj/_git/Repo`` share one cache slot.
 
 The key is intentionally opaque (used only for equality/hashing), not a URL to
 fetch from — the original remote is preserved separately for cloning.
@@ -43,7 +41,7 @@ def _strip_port(host: str) -> str:
 def normalize_remote_url(url: str) -> str | None:
     """Return a canonical ``host/path`` key for ``url``, or ``None`` if unusable.
 
-    ADO remotes are canonicalized via :func:`parse_ado_remote_url` so every spelling
+    ADO remotes are canonicalized through the provider registry so every spelling
     of the *same* repo — HTTPS or SSH, ``dev.azure.com`` or ``{org}.visualstudio.com``
     — collapses to one key; the whole ADO key is lowercased because ADO treats
     org/project/repo case-insensitively.
@@ -57,7 +55,19 @@ def normalize_remote_url(url: str) -> str | None:
         return None
     raw = url.strip()
 
-    provider_identity = canonicalize_remote(raw)
+    # Identity normalization may consume an already-configured clone URL whose
+    # authority contains legacy userinfo. Provider acquisition rejects such
+    # inputs, but cache-key normalization first strips it so equivalent HTTPS
+    # and SSH spellings still collapse without retaining a credential.
+    provider_candidate = raw
+    scheme_match = _SCHEME.match(raw)
+    if scheme_match:
+        rest = raw[scheme_match.end() :]
+        authority, separator, tail = rest.partition("/")
+        provider_candidate = (
+            f"{raw[: scheme_match.end()]}{_strip_credentials(authority)}{separator}{tail}"
+        )
+    provider_identity = canonicalize_remote(provider_candidate)
     if provider_identity is not None:
         return provider_identity
 

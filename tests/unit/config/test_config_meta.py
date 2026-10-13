@@ -61,6 +61,13 @@ def test_non_positive_timeout_seconds_is_rejected(tmp_path):
     assert any("timeout_seconds" in e and "minimum" in e for e in errs)
 
 
+def test_out_of_set_reasoning_effort_is_rejected(tmp_path):
+    data = _load_shipped_dict()
+    data["agents"][0]["reasoning_effort"] = "extreme"
+    errs = validate_config_meta(_write(tmp_path, data))
+    assert any("reasoning_effort" in e and "extreme" in e for e in errs)
+
+
 def test_null_publishing_floor_is_accepted(tmp_path):
     data = _load_shipped_dict()
     data["publishing"] = {"default_min_severity": None}

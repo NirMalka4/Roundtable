@@ -11,8 +11,7 @@ Contract under test (all pure / offline; the two I/O seams are monkeypatched):
   and never flags a ``+dev`` build.
 * ``select_version`` picks the highest for ``latest``/``None`` and requires an
   explicit version to be published, with actionable errors otherwise.
-* ``build_pip_command`` emits a single ``--index-url`` pinned-version upgrade argv.
-* ``resolve_plan`` composes the above into a runnable plan without side effects.
+* ``resolve_plan`` composes the above into a resolved plan without side effects.
 * ``list_remote_versions`` parses ``pip index`` output, treats "not found" as empty,
   and raises on a genuine failure.
 """
@@ -26,8 +25,6 @@ import pytest
 from roundtable import updater
 from roundtable.updater import (
     UpdateError,
-    build_helper_command,
-    build_pip_command,
     find_launcher_pid,
     is_editable,
     is_outdated,
@@ -138,21 +135,6 @@ def test_select_explicit_invalid_format_is_rejected():
         select_version("garbage", ["0.1.0"])
 
 
-# ── build_pip_command ───────────────────────────────────────────────────────
-def test_build_pip_command_uses_single_index_and_pins_version():
-    cmd = build_pip_command(SOURCE, "0.1.0", python="/usr/bin/python3")
-    assert cmd == [
-        "/usr/bin/python3",
-        "-m",
-        "pip",
-        "install",
-        "--upgrade",
-        "--index-url",
-        SOURCE,
-        "roundtable==0.1.0",
-    ]
-
-
 # ── is_editable ─────────────────────────────────────────────────────────────
 def test_is_editable_true_marker():
     assert is_editable(json.dumps({"url": "file:///x", "dir_info": {"editable": True}})) is True
@@ -192,16 +174,14 @@ def test_is_under_any_empty_roots_is_false(tmp_path):
 
 # ── resolve_plan (composition, no I/O) ──────────────────────────────────────
 def test_resolve_plan_latest():
-    plan = resolve_plan("latest", SOURCE, ["0.1.0", "0.2.0"], python="py")
+    plan = resolve_plan("latest", SOURCE, ["0.1.0", "0.2.0"])
     assert plan.version == "0.2.0"
     assert plan.is_latest is True
     assert plan.source == SOURCE
-    assert plan.command[-1] == "roundtable==0.2.0"
-    assert "--index-url" in plan.command
 
 
 def test_resolve_plan_explicit_is_not_latest():
-    plan = resolve_plan("0.1.0", SOURCE, ["0.1.0", "0.2.0"], python="py")
+    plan = resolve_plan("0.1.0", SOURCE, ["0.1.0", "0.2.0"])
     assert plan.version == "0.1.0"
     assert plan.is_latest is False
 
@@ -270,26 +250,6 @@ def test_find_launcher_pid_matches_stem_case_insensitively():
     assert find_launcher_pid(processes, 5) == 4
 
 
-# ── build_helper_command (pure argv) ────────────────────────────────────────
-def test_build_helper_command_runs_helper_by_path_with_pip_after_guard():
-    got = build_helper_command(
-        r"C:\state\update_helper.py",
-        1234,
-        r"C:\state\update.log",
-        r"C:\state\status.json",
-        "2.0.2",
-        ["py", "-m", "pip", "install", "--upgrade", "roundtable==2.0.2"],
-        python=r"C:\venv\python.exe",
-    )
-    assert got[0] == r"C:\venv\python.exe"
-    assert got[1] == r"C:\state\update_helper.py"  # by path, never `-m`
-    assert "--parent-pid" in got and got[got.index("--parent-pid") + 1] == "1234"
-    assert got[got.index("--version") + 1] == "2.0.2"
-    # everything after `--` is the verbatim pip argv (its flags never parsed as ours)
-    sep = got.index("--")
-    assert got[sep + 1 :] == ["py", "-m", "pip", "install", "--upgrade", "roundtable==2.0.2"]
-
-
 # ── launcher_pid (seam) ─────────────────────────────────────────────────────
 def test_launcher_pid_none_off_windows(monkeypatch):
     monkeypatch.setattr(updater.sys, "platform", "linux")
@@ -303,48 +263,12 @@ def test_launcher_pid_delegates_to_snapshot_walk(monkeypatch):
     assert updater.launcher_pid() == 7
 
 
-def test_launcher_pid_none_on_snapshot_failure(monkeypatch):
+def test_launcher_pid_failure_does_not_grant_permission_to_replace(monkeypatch):
     monkeypatch.setattr(updater.sys, "platform", "win32")
 
     def boom():
         raise RuntimeError("snapshot broke")
 
     monkeypatch.setattr(updater, "_snapshot_processes", boom)
-    assert updater.launcher_pid() is None
-
-
-# ── start_detached_update (orchestration seam) ──────────────────────────────
-def test_start_detached_update_deploys_helper_and_spawns_detached(monkeypatch, tmp_path):
-    monkeypatch.setattr(updater, "_update_state_dir", lambda: tmp_path)
-    spawned = {}
-    monkeypatch.setattr(updater, "spawn_detached", lambda cmd: spawned.setdefault("cmd", cmd))
-
-    plan = resolve_plan("2.0.2", SOURCE, ["2.0.2"])
-    handoff = updater.start_detached_update(plan, 4321)
-
-    # a real, out-of-tree helper copy exists and is the stdlib-only script
-    helper = handoff.log_path.parent / "update_helper.py"
-    assert helper.exists()
-    # stdlib-only: it must never import the package it is replacing (it runs
-    # by-path with a fresh interpreter, not as ``-m roundtable._update_helper``).
-    helper_src = helper.read_text(encoding="utf-8")
-    assert "import roundtable" not in helper_src
-    assert "from roundtable" not in helper_src
-    # it was spawned by path, waiting on the launcher pid, carrying the pip argv
-    cmd = spawned["cmd"]
-    assert cmd[1] == str(helper)
-    assert cmd[cmd.index("--parent-pid") + 1] == "4321"
-    assert cmd[cmd.index("--") + 1 :] == plan.command
-    assert handoff.status_path.name == "status.json"
-
-
-def test_start_detached_update_propagates_spawn_failure(monkeypatch, tmp_path):
-    monkeypatch.setattr(updater, "_update_state_dir", lambda: tmp_path)
-
-    def boom(cmd):
-        raise OSError("cannot spawn")
-
-    monkeypatch.setattr(updater, "spawn_detached", boom)
-    plan = resolve_plan("2.0.2", SOURCE, ["2.0.2"])
-    with pytest.raises(OSError):
-        updater.start_detached_update(plan, 1)
+    with pytest.raises(RuntimeError, match="snapshot broke"):
+        updater.launcher_pid()

@@ -81,7 +81,6 @@ def test_build_review_workspace_propagates_checkout_timeout(tmp_path: Path, monk
     factory.build_review_workspace(
         SimpleNamespace(),
         settings=settings,
-        worktree_dir=tmp_path / "worktree",
     )
 
     assert captured["checkout_timeout_seconds"] == 900

@@ -20,8 +20,9 @@ import contextlib
 import os
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event, Thread
 
 from roundtable.runtime import APP_DOT_SLUG
 
@@ -45,7 +46,11 @@ class DirLock:
     # mid-flight. Sized to the lease TTL for headroom; only a genuinely crashed
     # holder is reclaimed, after this window.
     stale_after: float = 6 * 3600.0
+    heartbeat: bool = False
     _held: bool = False
+    _heartbeat_stop: Event = field(default_factory=Event, init=False, repr=False)
+    _heartbeat_thread: Thread | None = field(default=None, init=False, repr=False)
+    _heartbeat_error: OSError | None = field(default=None, init=False, repr=False)
 
     def acquire(self) -> DirLock:
         deadline = time.monotonic() + self.timeout
@@ -58,6 +63,8 @@ class DirLock:
                     (self.lock_dir / "owner").write_text(
                         f"{os.getpid()}\n{time.time()}\n", encoding="utf-8"
                     )
+                if self.heartbeat:
+                    self._start_heartbeat()
                 return self
             except FileExistsError:
                 if self._steal_if_stale():
@@ -84,9 +91,32 @@ class DirLock:
     def release(self) -> None:
         if not self._held:
             return
+        self._heartbeat_stop.set()
+        if self._heartbeat_thread is not None:
+            self._heartbeat_thread.join()
+            self._heartbeat_thread = None
         self._held = False
         with contextlib.suppress(OSError):
             _rmdir_lock(self.lock_dir)
+        if self._heartbeat_error is not None:
+            raise OSError(f"could not refresh live cache lock {self.lock_dir}") from (
+                self._heartbeat_error
+            )
+
+    def _start_heartbeat(self) -> None:
+        self._heartbeat_stop.clear()
+        self._heartbeat_error = None
+        self._heartbeat_thread = Thread(target=self._refresh_lock, daemon=True)
+        self._heartbeat_thread.start()
+
+    def _refresh_lock(self) -> None:
+        interval = min(60.0, self.stale_after / 3)
+        while not self._heartbeat_stop.wait(interval):
+            try:
+                os.utime(self.lock_dir, None)
+            except OSError as err:
+                self._heartbeat_error = err
+                return
 
     def __enter__(self) -> DirLock:
         return self.acquire()

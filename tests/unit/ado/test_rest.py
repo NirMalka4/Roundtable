@@ -82,6 +82,48 @@ def test_ado_auth_header_none_when_no_credentials(monkeypatch) -> None:
     assert rest.ado_auth_header() is None
 
 
+def test_git_authorization_returns_complete_ephemeral_header_for_allowed_remote(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(rest, "ado_auth_header", lambda: "Basic private-token")
+
+    authorization = rest.resolve_ado_git_authorization(
+        "https://dev.azure.com/org/project/_git/repo"
+    )
+
+    assert authorization.http_extra_header == "Authorization: Basic private-token"
+    assert "private-token" not in repr(authorization)
+
+
+@pytest.mark.parametrize(
+    "remote",
+    (
+        "https://github.com/example/repo.git",
+        "https://evil.example/dev.azure.com/org/project/_git/repo",
+        "******dev.azure.com/org/project/_git/repo",
+        "https://dev.azure.com/org/project/_git/repo?token=secret",
+    ),
+)
+def test_git_authorization_rejects_unsupported_or_credential_bearing_remote(
+    monkeypatch, remote: str
+) -> None:
+    monkeypatch.setattr(
+        rest,
+        "ado_auth_header",
+        lambda: pytest.fail("unsupported remotes must not resolve ADO auth"),
+    )
+
+    with pytest.raises(RuntimeError):
+        rest.resolve_ado_git_authorization(remote)
+
+
+def test_git_authorization_missing_credentials_has_actionable_guidance(monkeypatch) -> None:
+    monkeypatch.setattr(rest, "ado_auth_header", lambda: None)
+
+    with pytest.raises(RuntimeError, match="az login"):
+        rest.resolve_ado_git_authorization("https://dev.azure.com/org/project/_git/repo")
+
+
 # ── bearer-token decode safety (Windows charmap regression guard) ────────────
 def _bad_byte_run(captured: dict):
     """A ``subprocess.run`` stand-in that runs a REAL child emitting an invalid

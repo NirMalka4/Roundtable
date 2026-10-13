@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import sys
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -50,6 +51,14 @@ from roundtable.settings import (
     DEFAULT_MAX_ATTEMPTS,
     default_artifacts_root,
 )
+from roundtable.types import (
+    REVIEW_COMPLETE_KEY,
+    REVIEW_INPUT_SHA_KEY,
+    REVIEW_SCOPE_KEY,
+    REVIEW_SETTINGS_KEY,
+    ReviewScope,
+    review_input_sha,
+)
 
 from .agent_inputs import ReviewAgentInputBuilder
 from .trace_overlay import build_overlay
@@ -61,7 +70,7 @@ def make_session_id(label: str, *, now: datetime | None = None) -> str:
     """``session_<UTCstamp>_<slug>`` — stable, filesystem-safe session id."""
     ts = (now or datetime.now(UTC)).strftime("%Y%m%d%H%M%S")
     slug = _SLUG_RE.sub("-", label).strip("-").lower() or "review"
-    return f"session_{ts}_{slug}"
+    return f"session_{ts}_{slug}_{uuid.uuid4().hex}"
 
 
 def repo_slug(name: str) -> str:
@@ -157,6 +166,7 @@ def run_review(
     provenance: Mapping[str, Any] | None = None,
     git_context: Mapping[str, Any] | None = None,
     replay_context: Mapping[str, Any] | None = None,
+    review_settings: Mapping[str, Any] | None = None,
     cwd: str | None = None,
 ) -> ReviewResult:
     """Run the full review and persist its artifacts.
@@ -287,7 +297,28 @@ def run_review(
         diff_stat=diff_stat,
         provenance=provenance,
     )
+    overlay[REVIEW_COMPLETE_KEY] = (
+        verdict.verdict != UNKNOWN
+        and counts is not None
+        and scheduler.terminated_within_budget
+        and bool(scheduler.results)
+        and all(outcome.valid for outcome in scheduler.results.values())
+    )
+    overlay[REVIEW_INPUT_SHA_KEY] = review_input_sha(source_payloads or {})
+    if review_settings is not None:
+        overlay[REVIEW_SETTINGS_KEY] = dict(review_settings)
     report_md = verdict_md if verdict_md is not None else render_verdict_md(verdict, counts)
+    if subject is not None and REVIEW_SCOPE_KEY in subject:
+        scope = ReviewScope.from_dict(subject[REVIEW_SCOPE_KEY])
+        report_md = (
+            f"**Review scope: {scope.kind}** — `{scope.diff_range(subject['sourceSha'])}`\n\n"
+            + (
+                "Delta-only verdict; earlier findings remain historical and are not resolved.\n\n"
+                if scope.kind == "incremental"
+                else ""
+            )
+            + report_md
+        )
 
     usage_log = (
         f"[review] usage output_tokens={session_usage.output_tokens} rounds={session_usage.rounds}"

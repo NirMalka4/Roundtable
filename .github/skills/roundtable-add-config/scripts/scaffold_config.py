@@ -21,6 +21,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from roundtable.engine import NODE_HANDLERS  # noqa: E402
 from roundtable.graph import Configuration  # noqa: E402
+from roundtable.validation import compile_validator  # noqa: E402
 
 DoctorRunner = Callable[[Path], tuple[int, str]]
 
@@ -38,6 +39,44 @@ def _required_string(mapping: dict[str, Any], key: str, owner: str) -> str:
     return value
 
 
+def _publisher_value(top: dict[str, Any]) -> object:
+    if "publisher" in top and "sink" in top:
+        raise ValueError("spec cannot supply both publisher and legacy sink")
+    if "publisher" in top:
+        return top["publisher"]
+    if "sink" in top:
+        return top["sink"]
+    raise ValueError("spec.publisher must be supplied explicitly (use null for no publishing)")
+
+
+def _structured_contract(
+    node: dict[str, Any], schema_root: Path
+) -> tuple[dict[str, Any] | None, list[object] | None]:
+    schema_value = node.get("output_schema")
+    gates = node.get("ovg_gates")
+    if schema_value is None:
+        if gates not in (None, []):
+            raise ValueError("schema-less spec.node must not declare ovg_gates")
+        return None, None
+
+    schema = _required_mapping(schema_value, "spec.node.output_schema")
+    examples = schema.get("examples")
+    if not isinstance(examples, list) or not examples:
+        raise ValueError("spec.node.output_schema.examples must contain a canonical example")
+    errors = list(compile_validator(schema, schema_root).iter_errors(examples[0]))
+    if errors:
+        raise ValueError(
+            "spec.node.output_schema.examples[0] does not conform: "
+            + "; ".join(error.message for error in errors)
+        )
+    if not isinstance(gates, list) or not gates:
+        raise ValueError("schema-backed spec.node.ovg_gates must be a non-empty list")
+    gate_names = [gate.get("gate") if isinstance(gate, dict) else None for gate in gates]
+    if "json_schema" not in gate_names:
+        raise ValueError("schema-backed spec.node.ovg_gates must include json_schema")
+    return schema, gates
+
+
 def _build(spec: object) -> tuple[Path, dict[str, Any], dict[Path, str]]:
     top = _required_mapping(spec, "spec")
     root = Path(_required_string(top, "root", "spec")).expanduser().resolve()
@@ -52,8 +91,7 @@ def _build(spec: object) -> tuple[Path, dict[str, Any], dict[Path, str]]:
         )
     executor = _required_string(top, "executor", "spec")
     cardinality = _required_string(top, "sink_cardinality", "spec")
-    if "sink" not in top:
-        raise ValueError("spec.sink must be supplied explicitly (use null for no publishing)")
+    publisher = _publisher_value(top)
 
     source_entry = {
         "key": source_key,
@@ -73,21 +111,29 @@ def _build(spec: object) -> tuple[Path, dict[str, Any], dict[Path, str]]:
         description = _required_string(node, "description", "spec.node")
         body = _required_string(node, "prompt_body", "spec.node")
         model = _required_string(node, "model", "spec.node")
-        schema = _required_mapping(node.get("output_schema"), "spec.node.output_schema")
-        gates = node.get("ovg_gates")
-        if not isinstance(gates, list) or not gates:
-            raise ValueError("spec.node.ovg_gates must be a non-empty list")
+        schema, gates = _structured_contract(node, root / "schemas")
         prompt_rel = Path("prompts") / "Reviewer" / "Agents" / f"{node_key}.agent.md"
-        schema_rel = Path("schemas") / f"{node_key}.schema.yaml"
         node_entry.update(
             {
                 "system_prompt": {"instructions": f"Agents/{node_key}.agent.md"},
                 "model": model,
-                "output_schema": f"{node_key}.schema.yaml",
-                "ovg_gates": gates,
             }
         )
-        for optional in ("tools", "mcp", "timeout_seconds"):
+        if schema is not None:
+            schema_rel = Path("schemas") / f"{node_key}.schema.yaml"
+            node_entry.update(
+                {
+                    "output_schema": f"{node_key}.schema.yaml",
+                    "ovg_gates": gates,
+                }
+            )
+            files[root / schema_rel] = yaml.safe_dump(
+                schema,
+                sort_keys=False,
+                allow_unicode=True,
+                width=100,
+            )
+        for optional in ("reasoning_effort", "tools", "tool_policy", "mcp", "timeout_seconds"):
             if optional in node:
                 node_entry[optional] = node[optional]
         files[root / prompt_rel] = (
@@ -102,12 +148,6 @@ def _build(spec: object) -> tuple[Path, dict[str, Any], dict[Path, str]]:
             + body.rstrip()
             + "\n"
         )
-        files[root / schema_rel] = yaml.safe_dump(
-            schema,
-            sort_keys=False,
-            allow_unicode=True,
-            width=100,
-        )
     elif kind in {"code", "reducer"}:
         node_entry["code_fn"] = _required_string(node, "code_fn", "spec.node")
     else:
@@ -119,7 +159,7 @@ def _build(spec: object) -> tuple[Path, dict[str, Any], dict[Path, str]]:
     document: dict[str, Any] = {
         "name": _required_string(top, "name", "spec"),
         "executor": executor,
-        "sink": top.get("sink"),
+        "publisher": publisher,
         "sink_cardinality": cardinality,
         "agents": [source_entry, node_entry],
     }

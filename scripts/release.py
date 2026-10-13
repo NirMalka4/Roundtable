@@ -298,9 +298,10 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"release: local preparation passed on {sys.platform}; this does not validate "
         "other CI platforms or publish the package.\n"
-        "release: next, review the diff and open a release PR; require the GitHub CI "
-        "checks for Python 3.12 and 3.13 to pass before merge.\n"
-        f"release: publishing {target} is a separate maintainer action."
+        "release: next, review the diff; commit, push, and create the release PR; "
+        "require the GitHub Python 3.12/3.13 checks to pass before merge.\n"
+        f"release: after merge, publish {target} through the maintainer-selected distribution "
+        "channel. Publishing remains a separate maintainer action."
     )
     return 0
 

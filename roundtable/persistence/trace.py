@@ -130,6 +130,7 @@ def _attempt_to_dict(ad: Any) -> dict[str, Any]:
     if isinstance(ad, Mapping):
         attempt = int(ad.get("attempt", 0))
         model = ad.get("model", "")
+        reasoning_effort = ad.get("reasoning_effort") or ad.get("reasoningEffort")
         outcome = ad.get("outcome", "")
         retry_feedback = ad.get("retry_feedback") or ad.get("retryFeedback") or ""
         tools_invoked = ad.get("tools_invoked") or ad.get("toolsInvoked") or []
@@ -145,6 +146,7 @@ def _attempt_to_dict(ad: Any) -> dict[str, Any]:
     else:
         attempt = int(getattr(ad, "attempt", 0))
         model = getattr(ad, "model", "")
+        reasoning_effort = getattr(ad, "reasoning_effort", None)
         outcome = getattr(ad, "outcome", "")
         retry_feedback = getattr(ad, "retry_feedback", "") or ""
         tools_invoked = getattr(ad, "tools_invoked", None) or []
@@ -160,6 +162,8 @@ def _attempt_to_dict(ad: Any) -> dict[str, Any]:
     usage = usage if isinstance(usage, AgentUsage) else EMPTY_USAGE
     tools_invoked = [t for t in tools_invoked if isinstance(t, str)]
     d: dict[str, Any] = {K.ATTEMPT: attempt, K.MODEL: model, K.OUTCOME: outcome}
+    if reasoning_effort:
+        d[K.REASONING_EFFORT] = reasoning_effort
     if errors:
         d[K.ERRORS] = list(retain_submission_diagnostics(errors))
     if diag_warnings:
@@ -172,6 +176,7 @@ def _attempt_to_dict(ad: Any) -> dict[str, Any]:
         {
             key: value
             for key, value in (
+                ("callRef", call.get("callRef")),
                 ("name", call.get("name")),
                 ("toolError", call.get("toolError")),
                 ("toolErrorRetention", call.get("toolErrorRetention")),
@@ -221,12 +226,16 @@ def _agent_entry(key: str, outcome: Any) -> dict[str, Any]:
         gate = outcome.get("gate")
         attempts = int(outcome.get("attempts", 0))
         submission_status = outcome.get("submission_status") or outcome.get("submissionStatus")
+        model = outcome.get("model", "")
+        reasoning_effort = outcome.get("reasoning_effort") or outcome.get("reasoningEffort")
     else:
         response = getattr(outcome, "response", "")
         valid = bool(getattr(outcome, "valid", False))
         gate = getattr(outcome, "gate", None)
         attempts = int(getattr(outcome, "attempts", 0))
         submission_status = getattr(outcome, "submission_status", None)
+        model = getattr(outcome, "model", "")
+        reasoning_effort = getattr(outcome, "reasoning_effort", None)
     entry: dict[str, Any] = {
         K.AGENT: key,
         K.VALID: valid,
@@ -236,6 +245,10 @@ def _agent_entry(key: str, outcome: Any) -> dict[str, Any]:
     }
     if submission_status:
         entry[K.SUBMISSION_STATUS] = submission_status
+    if model:
+        entry[K.MODEL] = model
+    if reasoning_effort:
+        entry[K.REASONING_EFFORT] = reasoning_effort
     # Only emit a usage block when something was measured, so a no-usage run keeps
     # trace.json byte-stable (no empty usage keys).
     usage = _agent_usage(outcome)
@@ -410,7 +423,7 @@ def persist_session(
 
     ``git_context`` — when supplied — is written as a standalone
     ``git-context.json`` recording how the review workspace was resolved (mode,
-    snapshot/base SHA, add_dirs, cwd, discovery decision) so a run is auditable
+    snapshot/base SHA, add_dirs, and cwd) so a run is auditable
     without re-deriving it from process state.
 
     Returns the artifact paths and the caller-supplied process exit code. The
@@ -483,7 +496,7 @@ def persist_session(
     )
 
     # git-context.json — how the review workspace was resolved (mode, SHAs,
-    # add_dirs, cwd, discovery decision). Standalone so observability tooling can
+    # add_dirs, and cwd). Standalone so observability tooling can
     # read it without parsing trace.json. Best-effort at the callers' discretion:
     # only written when the CLI supplies it (unit/legacy callers omit it).
     if git_context is not None:

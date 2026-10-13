@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "roundtable"
-# Version is authored in roundtable/_version.py and
+# Version is authored in roundtable/_version.py (feed-distribution model) and
 # read here via [tool.setuptools.dynamic]. Never a literal in this file — the
 # resolved version is stamped into trace.json provenance at runtime.
 dynamic = ["version"]
 description = "Roundtable — a config-driven multi-agent orchestration engine with code-review bundles"
 readme = "README.md"
+requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.12"
 dependencies = [
     "pyyaml>=6.0",
     # JSON Schema (Draft 2020-12) is the single source of truth for agent output
@@ -31,6 +31,8 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
+    "setuptools>=77.0.3",
+    "uv==0.12.3",
 ]
 lint = [
     "ruff==0.15.8",
@@ -47,12 +49,27 @@ rt = "roundtable.cli:main"
 include = ["roundtable*"]
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Versioning — authored statically in roundtable/_version.py. A
+# Versioning — authored statically in roundtable/_version.py (feed model). A
 # release bumps that file + promotes the matching CHANGELOG heading in the same
 # PR; CI's coherence gate enforces they agree.
 # ─────────────────────────────────────────────────────────────────────────────
 [tool.setuptools.dynamic]
 version = { attr = "roundtable._version.__version__" }
+
+[tool.setuptools.data-files]
+"share/roundtable" = ["CHANGELOG.md"]
+"share/roundtable/copilot-marketplace/.github/plugin" = [
+    ".github/plugin/marketplace.json",
+]
+"share/roundtable/copilot-marketplace/plugins/roundtable" = [
+    "plugins/roundtable/plugin.json",
+]
+"share/roundtable/copilot-marketplace/plugins/roundtable/skills/roundtable-review" = [
+    "plugins/roundtable/skills/roundtable-review/SKILL.md",
+]
+"share/roundtable/copilot-marketplace/plugins/roundtable/skills/roundtable-evaluation-pr" = [
+    "plugins/roundtable/skills/roundtable-evaluation-pr/SKILL.md",
+]
 
 [tool.setuptools.package-data]
 # Ship the entire consolidated `roundtable` config bundle (configs/inspectorx/**:
@@ -68,8 +85,6 @@ version = { attr = "roundtable._version.__version__" }
     "validation/hints_core/*.md",
     "mcp/*.yaml",
     "capabilities/*.yaml",
-    "skills/roundtable-review/**/*.md",
-    "skills/roundtable-review/**/*.py",
 ]
 
 [tool.pytest.ini_options]

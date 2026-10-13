@@ -44,15 +44,14 @@ CONCURRENCY_ENV = "ROUNDTABLE_CONCURRENCY"
 ARTIFACTS_DIR_ENV = "ROUNDTABLE_ARTIFACTS_DIR"
 ADO_AUTH_ENV = "ROUNDTABLE_ADO_AUTH"
 UPDATE_SOURCE_ENV = "ROUNDTABLE_UPDATE_SOURCE"
-REPO_SEARCH_PATHS_ENV = "ROUNDTABLE_REPO_SEARCH_PATHS"
 CLONE_CACHE_DIR_ENV = "ROUNDTABLE_CLONE_CACHE_DIR"
 CLONE_CACHE_MAX_GB_ENV = "ROUNDTABLE_CLONE_CACHE_MAX_GB"
 CLONE_CACHE_TTL_DAYS_ENV = "ROUNDTABLE_CLONE_CACHE_TTL_DAYS"
 WORKSPACE_CHECKOUT_TIMEOUT_ENV = "ROUNDTABLE_WORKSPACE_CHECKOUT_TIMEOUT"
 
 # Built-in caps for the review-workspace clone cache (a bounded, GC'd store of
-# blobless clones used when the reviewed repo isn't already on disk). Overridable
-# via the env vars above or the `workspace:` block in roundtable.yaml.
+# provider-remote clones). Overridable via the env vars above or the `workspace:`
+# block in roundtable.yaml.
 DEFAULT_CLONE_CACHE_MAX_GB = 20
 DEFAULT_CLONE_CACHE_TTL_DAYS = 14
 DEFAULT_WORKSPACE_CHECKOUT_TIMEOUT = 600
@@ -66,7 +65,8 @@ DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_CONCURRENCY = 6
 
 _SESSION_NAME_RE = re.compile(r"^(session_\d{14})(?:_(pr-\d+)(?:-|$))?")
-_SESSION_ALIAS_RE = re.compile(r"^session_\d{14}(?:_pr-\d+)?$")
+_SESSION_ALIAS_RE = re.compile(r"^session_\d{14}(?:_pr-\d+)?(?:_[0-9a-f]{32})?$")
+_SESSION_UNIQUE_SUFFIX_RE = re.compile(r"_([0-9a-f]{32})$")
 
 
 def default_artifacts_root() -> Path:
@@ -112,8 +112,24 @@ def _session_alias_matches(parent: Path, alias: str) -> list[Path]:
     except OSError:
         return []
     return sorted(
-        child for child in children if child.is_dir() and child.name.startswith(alias + delimiter)
+        child
+        for child in children
+        if child.is_dir()
+        and (
+            _session_alias(child.name) == alias
+            if _SESSION_UNIQUE_SUFFIX_RE.search(alias)
+            else child.name.startswith(alias + delimiter)
+        )
     )
+
+
+def _session_alias(name: str) -> str | None:
+    match = _SESSION_NAME_RE.match(name)
+    if match is None:
+        return None
+    alias = "_".join(part for part in match.groups() if part)
+    unique = _SESSION_UNIQUE_SUFFIX_RE.search(name)
+    return f"{alias}_{unique.group(1)}" if unique else alias
 
 
 def relative_artifact_path(path: str | Path, root: str | Path | None = None) -> str:
@@ -137,7 +153,8 @@ def relative_artifact_path(path: str | Path, root: str | Path | None = None) -> 
                 "'session_<14-digit UTC timestamp>_<label>'."
             )
         return relative.as_posix()
-    alias = "_".join(part for part in match.groups() if part)
+    alias = _session_alias(relative.name)
+    assert alias is not None
     return (relative.parent / alias).as_posix()
 
 
@@ -167,7 +184,6 @@ _KNOWN_ADO_KEYS = frozenset({"auth", "pat_env"})
 _KNOWN_UPDATE_KEYS = frozenset({"source"})
 _KNOWN_WORKSPACE_KEYS = frozenset(
     {
-        "repo_search_paths",
         "clone_cache_dir",
         "clone_cache_max_gb",
         "clone_cache_ttl_days",
@@ -199,16 +215,8 @@ class UpdateSettings:
 
 @dataclass(frozen=True)
 class WorkspaceSettings:
-    """Knobs for review-workspace resolution (repo discovery + clone cache).
+    """Knobs for the bounded managed remote clone cache."""
 
-    ``repo_search_paths`` empty and ``clone_cache_dir`` ``None`` both mean "use the
-    built-in default", resolved by the workspace module (``[~/repos]`` and the
-    artifacts-sibling ``clones/`` directory respectively). Home-dir resolution is
-    deliberately kept out of this pure loader — mirroring how ``artifacts_dir``
-    defers its default to the orchestration layer.
-    """
-
-    repo_search_paths: tuple[str, ...] = ()
     clone_cache_dir: str | None = None
     clone_cache_max_gb: int = DEFAULT_CLONE_CACHE_MAX_GB
     clone_cache_ttl_days: int = DEFAULT_CLONE_CACHE_TTL_DAYS
@@ -363,29 +371,6 @@ def _build_update(
     )
 
 
-def _resolve_search_paths(env: Mapping[str, str], file_value: object) -> tuple[str, ...]:
-    """Env (``os.pathsep``-separated) > file (YAML list or single string) > empty.
-
-    Empty means "use the built-in default", applied by the workspace module. Blank
-    entries are dropped so a stray separator can't inject the current directory.
-    """
-    raw = env.get(REPO_SEARCH_PATHS_ENV)
-    if raw is not None:
-        parts = [p.strip() for p in raw.split(os.pathsep)]
-    elif isinstance(file_value, str):
-        parts = [file_value.strip()]
-    elif isinstance(file_value, (list, tuple)):
-        parts = [str(p).strip() for p in file_value]
-    elif file_value is None:
-        parts = []
-    else:
-        raise ConfigError(
-            f"{CONFIG_FILENAME}: 'workspace.repo_search_paths' must be a list of paths or a "
-            f"string, got {type(file_value).__name__}"
-        )
-    return tuple(p for p in parts if p)
-
-
 def _build_workspace(file_workspace: object, env: Mapping[str, str]) -> WorkspaceSettings:
     data: Mapping[str, object] = file_workspace if isinstance(file_workspace, Mapping) else {}
     for key in data:
@@ -408,7 +393,6 @@ def _build_workspace(file_workspace: object, env: Mapping[str, str]) -> Workspac
         maximum=MAX_WORKSPACE_CHECKOUT_TIMEOUT,
     )
     return WorkspaceSettings(
-        repo_search_paths=_resolve_search_paths(env, data.get("repo_search_paths")),
         clone_cache_dir=_pick(env, CLONE_CACHE_DIR_ENV, data.get("clone_cache_dir")),
         clone_cache_max_gb=max_gb if max_gb is not None else DEFAULT_CLONE_CACHE_MAX_GB,
         clone_cache_ttl_days=ttl_days if ttl_days is not None else DEFAULT_CLONE_CACHE_TTL_DAYS,

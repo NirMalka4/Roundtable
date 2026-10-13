@@ -3,18 +3,16 @@ Single code path for local worktrees, clone worktrees, and live checkouts.
 
 Produces the oracle-compatible git-context string (header + changed files +
 unified diff), per-file git history, the rename-aware changed-file list, and
-:class:`ContextMetadata` for reproducibility (``snapshot_sha`` / ``base_branch`` /
-``base_sha``).
+:class:`ContextMetadata` for reproducibility (source, target, comparison, and
+effective base).
 
 FIDELITY NOTES:
-  * Diff uses ``-M`` (rename detection) and the **three-dot** range
-    ``<target_ref>...HEAD`` — the same command the recorded oracle sessions used.
+  * Diff uses ``-M`` (rename detection) and resolved full commit IDs. Full reviews
+    use three-dot; incremental reviews explicitly compare two source trees.
   * The header string format is stable so the (already-built) context
     builder's ``Base:`` / ``-- Diff --`` parsing keeps working.
-  * ``base_sha`` is the **merge-base** of ``target_ref`` and HEAD — the commit the
-    three-dot diff evaluates against. This is the SHA that publish replays against
-    in the *same local worktree* (reduction #5). ``None`` on merge-base failure;
-    publish then fails loud rather than silently file-scoping comments.
+  * ``base_sha`` is the unique merge-base for three-dot, or the left endpoint for
+    two-dot. Capture fails if an exact interval or complete output is unavailable.
 """
 
 from __future__ import annotations
@@ -25,18 +23,23 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from roundtable.runtime import APP_NAME
+from roundtable.types import require_commit_id
 
 from ._gitexec import GitError, run_git
 
 MAX_HISTORY_FILES = 20
 
-Mode = Literal["local-worktree", "clone-worktree", "live-checkout"]
+Mode = Literal["managed-snapshot"]
+Comparison = Literal["three-dot", "two-dot"]
 
 # Fallback when a caller omits ``mode``. The workspace resolver reports the
 # authoritative mode for every ``--pr`` / URL review; the only mode-less caller is
 # an in-place local review, which is a live checkout of the working tree's HEAD.
-_DEFAULT_MODE: Mode = "live-checkout"
+_DEFAULT_MODE: Mode = "managed-snapshot"
+
+
+class GitCaptureError(RuntimeError):
+    """Raised when immutable, complete Git context cannot be captured."""
 
 
 # ── Dataclasses ──────────────────────────────────
@@ -46,12 +49,11 @@ class ReviewContextOptions:
     repo_name: str
     target_branch: str
     source_branch: str
-    # Supplied by the ReviewWorkspace resolver: the exact reviewed revision and the
-    # authoritative workspace mode. When ``source_sha`` is None the gatherer falls
-    # back to ``HEAD`` (a live local checkout); when ``mode`` is None it infers from
-    # the path (legacy callers). Both keep existing behaviour byte-identical.
+    # Omitted source means committed HEAD, not dirty working-tree contents.
     source_sha: str | None = None
     mode: Mode | None = None
+    target_sha: str | None = None
+    comparison: Comparison = "three-dot"
 
 
 @dataclass
@@ -66,6 +68,8 @@ class ContextMetadata:
     diff_line_count: int
     mode: Mode
     base_sha: str | None
+    target_sha: str | None = None
+    comparison: Comparison = "three-dot"
 
 
 @dataclass
@@ -83,6 +87,11 @@ def resolve_target_ref(cwd: str, branch: str) -> str:
     Probes ``origin/{b}`` (local clone), ``{b}`` (bare cache), and the explicit
     ref forms, in order of likelihood. Raises ``ValueError`` if none resolve.
     """
+    return _resolve_target(cwd, branch)[0]
+
+
+def _resolve_target(cwd: str, branch: str) -> tuple[str, str]:
+    """Resolve the readable target ref and its commit in the same invocation."""
     clean_branch = re.sub(r"^refs/heads/", "", branch)
     clean_branch = re.sub(r"^origin/", "", clean_branch)
 
@@ -95,11 +104,8 @@ def resolve_target_ref(cwd: str, branch: str) -> str:
 
     for candidate in candidates:
         try:
-            run_git(["rev-parse", "--verify", "--quiet", candidate], cwd, timeout=5.0)
-            return candidate
+            return candidate, _resolve_sha(cwd, candidate)
         except GitError:
-            continue
-        except Exception:
             continue
 
     raise ValueError(
@@ -182,52 +188,55 @@ def extract_changed_files(diff: str) -> list[str]:
 # ── Helpers ─────────────────────────────────────────────────────────────────
 def _resolve_sha(cwd: str, ref: str) -> str:
     """Resolve ``ref`` (a SHA or ``HEAD``) to a full commit SHA in ``cwd``."""
-    return run_git(["rev-parse", f"{ref}^{{commit}}"], cwd, timeout=5.0).stdout.strip()
+    out = run_git(
+        ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
+        cwd,
+        timeout=5.0,
+    ).stdout.strip()
+    return require_commit_id(out)
 
 
-def _review_ref(opts: ReviewContextOptions) -> str:
-    """The right-hand side of the three-dot diff: the reviewed revision.
-
-    The workspace-provided ``source_sha`` when present (reproducible, unambiguous),
-    else ``HEAD`` (a live local checkout reviews its committed tip).
-    """
-    return opts.source_sha or "HEAD"
+def _resolve_supplied_commit(cwd: str, sha: str) -> str:
+    resolved = _resolve_sha(cwd, require_commit_id(sha))
+    if resolved != sha:
+        raise ValueError(f"{sha} is not a commit object")
+    return resolved
 
 
 def _effective_mode(opts: ReviewContextOptions) -> Mode:
-    """Authoritative workspace mode when supplied, else the live-checkout default."""
+    """Authoritative workspace mode when supplied, else the managed-snapshot default."""
     return opts.mode or _DEFAULT_MODE
 
 
-_SHA_RE = re.compile(r"^[0-9a-f]{7,64}$", re.IGNORECASE)
-
-
-def _compute_merge_base_sha(cwd: str, target_ref: str, snapshot_sha: str) -> str | None:
-    """Merge-base of ``target_ref`` and ``snapshot_sha``; ``None`` on any failure."""
-    try:
-        out = run_git(["merge-base", target_ref, snapshot_sha], cwd, timeout=5.0).stdout.strip()
-        sha = out.split("\n")[0].strip() if out else ""
-        return sha if sha and _SHA_RE.match(sha) else None
-    except Exception as err:
-        print(
-            f"[{APP_NAME}][gitcontext] merge-base({target_ref}, {snapshot_sha[:8]}) "
-            f"failed in {cwd}: {err}",
-            file=__import__("sys").stderr,
+def _compute_merge_base_sha(cwd: str, target_sha: str, snapshot_sha: str) -> str:
+    result = run_git(
+        ["merge-base", "--all", target_sha, snapshot_sha], cwd, timeout=5.0, check=False
+    )
+    if result.returncode not in (0, 1):
+        raise GitError(
+            ["merge-base", "--all", target_sha, snapshot_sha], result.returncode, result.stderr
         )
-        return None
+    bases = result.stdout.splitlines()
+    if not bases:
+        raise ValueError(f"No merge base between {target_sha} and {snapshot_sha}")
+    if len(bases) != 1:
+        raise ValueError(
+            f"Multiple merge bases between {target_sha} and {snapshot_sha}; "
+            "a unique merge base is required"
+        )
+    return require_commit_id(bases[0])
 
 
-def _capture_file_history(cwd: str, repo_name: str, files: list[str]) -> str:
+def _capture_file_history(cwd: str, repo_name: str, files: list[str], snapshot_sha: str) -> str:
     if not files:
         return ""
     parts: list[str] = [f"\n=== Repository: {repo_name} ==="]
     for file in files:
-        try:
-            out = run_git(["log", "--oneline", "-10", "--", file], cwd, timeout=15.0).stdout.strip()
-            if out:
-                parts.append(f"\n--- {file} ---\n{out}")
-        except Exception:
-            continue
+        out = run_git(
+            ["log", "--oneline", "-10", snapshot_sha, "--", file], cwd, timeout=15.0
+        ).stdout.strip()
+        if out:
+            parts.append(f"\n--- {file} ---\n{out}")
     return "\n".join(parts) if len(parts) > 1 else ""
 
 
@@ -242,7 +251,8 @@ def _empty_result(
     target_ref: str,
     snapshot_sha: str,
     diff_command: str,
-    base_sha: str | None,
+    base_sha: str,
+    target_sha: str,
 ) -> ReviewContextResult:
     return ReviewContextResult(
         git_context="No changes detected.",
@@ -259,67 +269,59 @@ def _empty_result(
             diff_line_count=0,
             mode=_effective_mode(opts),
             base_sha=base_sha,
+            target_sha=target_sha,
+            comparison=opts.comparison,
         ),
     )
 
 
 # ── Main gatherer ───────────────────────────────────────────────────────────
 def gather_review_context(opts: ReviewContextOptions) -> ReviewContextResult:
-    """Gather review context from any worktree. Single code path for all modes.
-
-    Mirrors ``gatherReviewContext``: on any error it degrades gracefully, returning
-    the error text as ``git_context`` so downstream agents can still run.
-    """
+    """Capture a pinned committed diff, or raise :class:`GitCaptureError`."""
     try:
         return _gather_inner(opts)
     except Exception as err:
-        fallback = (
-            f"=== Repository: {opts.repo_name} | Base: {opts.target_branch} | "
-            f"HEAD: {opts.source_branch} ===\nFailed to capture git context: {err}"
-        )
-        review_ref = _review_ref(opts)
-        return ReviewContextResult(
-            git_context=fallback,
-            git_history="",
-            changed_files=[],
-            metadata=ContextMetadata(
-                snapshot_sha=opts.source_sha or "unknown",
-                base_branch=opts.target_branch,
-                source_branch=opts.source_branch,
-                diff_command=f"git diff -M {opts.target_branch}...{review_ref}",
-                snapshot_timestamp=_now_iso(),
-                worktree_path=opts.worktree_path,
-                changed_file_count=0,
-                diff_line_count=0,
-                mode=_effective_mode(opts),
-                base_sha=None,
-            ),
-        )
+        raise GitCaptureError(
+            f"Failed to capture git context for {opts.repo_name} in {opts.worktree_path}: {err}"
+        ) from err
 
 
 def _gather_inner(opts: ReviewContextOptions) -> ReviewContextResult:
     cwd = opts.worktree_path
 
-    # Step 1: resolve target ref.
-    target_ref = resolve_target_ref(cwd, opts.target_branch)
+    if opts.comparison not in ("three-dot", "two-dot"):
+        raise ValueError(f"Unsupported comparison: {opts.comparison!r}")
+    if opts.comparison == "two-dot" and opts.target_sha is None:
+        raise ValueError("two-dot comparison requires an explicit target_sha baseline")
+    for supplied in (opts.source_sha, opts.target_sha):
+        if supplied is not None:
+            require_commit_id(supplied)
 
-    # Step 2: snapshot SHA — the reviewed revision (workspace source_sha, else HEAD).
-    review_ref = _review_ref(opts)
-    snapshot_sha = _resolve_sha(cwd, review_ref)
-
-    # Step 2b: merge-base SHA (anchors publish-time diff).
-    base_sha = _compute_merge_base_sha(cwd, target_ref, snapshot_sha)
-
-    # Step 3: diff command (rename detection, three-dot range anchored to the
-    # reviewed revision — git computes merge-base(target, review) internally).
-    diff_range = f"{target_ref}...{review_ref}"
+    # Branches are display labels once the source and target commits are pinned.
+    if opts.target_sha is None:
+        target_ref, target_sha = _resolve_target(cwd, opts.target_branch)
+    else:
+        target_ref = opts.target_branch
+        target_sha = _resolve_supplied_commit(cwd, opts.target_sha)
+    snapshot_sha = (
+        _resolve_supplied_commit(cwd, opts.source_sha)
+        if opts.source_sha is not None
+        else _resolve_sha(cwd, "HEAD")
+    )
+    base_sha = (
+        _compute_merge_base_sha(cwd, target_sha, snapshot_sha)
+        if opts.comparison == "three-dot"
+        else target_sha
+    )
+    separator = "..." if opts.comparison == "three-dot" else ".."
+    diff_range = f"{target_sha}{separator}{snapshot_sha}"
     diff_command = f"git diff -M {diff_range}"
 
     name_only = run_git(["diff", "-M", "--name-only", diff_range], cwd, timeout=30.0).stdout
     changed_files = [ln for ln in name_only.strip().split("\n") if ln]
 
     if not changed_files:
-        return _empty_result(opts, target_ref, snapshot_sha, diff_command, base_sha)
+        return _empty_result(opts, target_ref, snapshot_sha, diff_command, base_sha, target_sha)
 
     raw_diff = run_git(["diff", "-M", diff_range], cwd, timeout=30.0).stdout
 
@@ -333,7 +335,9 @@ def _gather_inner(opts: ReviewContextOptions) -> ReviewContextResult:
     )
 
     # Step 5: per-file history (cap at MAX_HISTORY_FILES).
-    git_history = _capture_file_history(cwd, opts.repo_name, changed_files[:MAX_HISTORY_FILES])
+    git_history = _capture_file_history(
+        cwd, opts.repo_name, changed_files[:MAX_HISTORY_FILES], snapshot_sha
+    )
 
     # Step 6: metadata.
     metadata = ContextMetadata(
@@ -347,6 +351,8 @@ def _gather_inner(opts: ReviewContextOptions) -> ReviewContextResult:
         diff_line_count=len(raw_diff.split("\n")),
         mode=_effective_mode(opts),
         base_sha=base_sha,
+        target_sha=target_sha,
+        comparison=opts.comparison,
     )
 
     return ReviewContextResult(

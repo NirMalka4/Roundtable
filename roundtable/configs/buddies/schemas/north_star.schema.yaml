@@ -39,7 +39,7 @@ properties:
     items:
       type: object
       additionalProperties: false
-      required: [id, title, severity, explanation, anchors, remediation]
+      required: [id, title, severity, explanation, anchors, evidence_sources, remediation]
       properties:
         id:
           type: string
@@ -113,6 +113,37 @@ properties:
                   anchor (`filePath` set), quote the **exact bytes** at `startLine`–`endLine`:
                   no elision (`…`/`...`), no paraphrase, no newline-join. The engine re-derives
                   this field verbatim from the checkout at those lines, overwriting any drift.
+        evidence_sources:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: >-
+            Retention-safe provenance for the structural claim. Repository references
+            identify code or documents; retrieved references preserve PR, work-item,
+            wiki, history, dependency, or external-documentation evidence without raw
+            provider payloads.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, basis, reference]
+            allOf:
+              - if:
+                  properties: {kind: {const: execution}}
+                  required: [kind]
+                then:
+                  properties: {basis: {const: executed}}
+                  required: [operation]
+                else:
+                  not: {required: [operation]}
+            properties:
+              kind:
+                type: string
+                enum: [repository_code, repository_test, repository_doc, execution, pull_request, history, work_item, wiki, dependency_graph, external_documentation]
+              basis: {type: string, enum: [inspected, retrieved, executed]}
+              reference: {type: string, minLength: 1, maxLength: 300}
+              startLine: {type: integer, minimum: 1}
+              endLine: {type: integer, minimum: 1}
+              operation: {type: string, enum: [test, coverage, build, typecheck]}
         remediation:
           type: object
           additionalProperties: false
@@ -195,6 +226,9 @@ examples:
             startLine: null
             endLine: null
             excerpt: "consumers of orders-api v1: checkout-web, partner-sync still on v1 client"
+        evidence_sources:
+          - {kind: repository_code, basis: inspected, reference: src/api/order_schema.ts, startLine: 41, endLine: 41}
+          - {kind: dependency_graph, basis: retrieved, reference: "consumers of orders-api v1: checkout-web, partner-sync still on v1 client"}
         remediation:
           rationale: >-
             Keeping the v1 field optional preserves compatibility for the cited old clients,
@@ -235,6 +269,9 @@ examples:
             startLine: 73
             endLine: 73
             excerpt: "const region = req.region ?? 'us-east-1'"
+        evidence_sources:
+          - {kind: repository_code, basis: inspected, reference: src/scheduler/us.ts, startLine: 88, endLine: 88}
+          - {kind: repository_code, basis: inspected, reference: src/scheduler/eu.ts, startLine: 73, endLine: 73}
         remediation:
           rationale: >-
             Computing the default once at ingestion removes the two independently mutable
@@ -280,6 +317,9 @@ examples:
             startLine: 34
             endLine: 34
             excerpt: "const RETRY_DELAY_MS = 500;"
+        evidence_sources:
+          - {kind: work_item, basis: retrieved, reference: "AB#41207"}
+          - {kind: repository_code, basis: inspected, reference: src/ingest/client.ts, startLine: 34, endLine: 34}
         remediation:
           rationale: >-
             A 150 ms delay keeps three retry opportunities within the cited 800 ms request

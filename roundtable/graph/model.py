@@ -33,6 +33,8 @@ from ..consolidation import RenderSpec
 from .domain_values import DomainValues, load_domain_values
 from .predicates import Predicate
 
+REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+
 
 @dataclass(frozen=True)
 class McpBinding:
@@ -216,6 +218,7 @@ class GraphEntry:
     # receives PLUS an optional usage-policy file appended to its system prompt.
     shared_context: tuple[str, ...] = ()
     model: str | None = None
+    reasoning_effort: str | None = None
     # None = unrestricted SDK tool surface; () = no tools; non-empty = strict
     # custom-agent allowlist that the runtime ENFORCES (proved: ``tools: []`` yields
     # only the always-on set). Entries are CONCRETE runtime tool names validated

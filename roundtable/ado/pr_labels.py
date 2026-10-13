@@ -1,4 +1,4 @@
-"""Maintain the one current Roundtable adoption label on an ADO PR."""
+"""Maintain one current discovery label for Roundtable review activity, not approval."""
 
 from __future__ import annotations
 
@@ -88,8 +88,9 @@ class PrLabelClient:
         absent, none to replace), or ``replaced`` (a stale Roundtable label was
         removed)."""
         ours = self._roundtable_labels(self.list_labels())
-        have_target = any(label_.get("name") == label for label_ in ours)
-        stale = [label_ for label_ in ours if label_.get("name") != label]
+        target = next((label_ for label_ in ours if label_.get("name") == label), None)
+        have_target = target is not None
+        stale = [label_ for label_ in ours if label_ is not target]
         for label_ in stale:
             self._remove(label_)
         if not have_target:

@@ -1,4 +1,4 @@
-"""The gate set - the single source of truth for "is this branch shippable".
+"""The gate set — the single source of truth for "is this branch shippable".
 
 GitHub Actions runs this script and ``CONTRIBUTING.md`` names it, so the
 gate list — and every flag it carries: the coverage floor, the ruff targets, the

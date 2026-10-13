@@ -9,26 +9,30 @@ the iteration-changes fetch (to resolve each file's ``changeTrackingId``), and t
 thread poster — are injected so the whole flow is unit-testable with no
 network (E11).
 
-Inline comments carry the reviewed **iteration ordinal** so ADO auto-tracks them
-forward to the PR head. When that ordinal can't be resolved (pre-provenance
-session, force-pushed history, or an unreachable/​unauthenticated iterations
-fetch), the affected comments never fail and never skip — they downgrade to
-general threads and the reason is surfaced as a terminal warning.
+PR reviews require saved scope provenance and fresh target/source metadata.
+Inline coordinates require exactly one iteration with that pair; unavailable
+iteration history downgrades to snapshot-labelled general comments. Branch and
+evaluation publication retain their legacy source-only relatedness contract.
+Publication ownership is independent of finding semantic identity.
+Every scope-bearing session owns run-local comments; scope-free branches retain
+their legacy markers.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from urllib.parse import unquote
 
 from roundtable.adoption import encode_label, installation_source
 from roundtable.delivery import Commenter, PublishableResult
 from roundtable.graph import Configuration
-from roundtable.inputs import PrReference, parse_pr_reference
+from roundtable.inputs import PrMetadata, PrReference, fetch_pr_metadata, parse_pr_reference
 from roundtable.review import OverlayKey as K
 from roundtable.settings import relative_artifact_path
+from roundtable.types import REVIEW_SCOPE_KEY
 
 from .anchor import (
     AnchorDecision,
@@ -37,13 +41,16 @@ from .anchor import (
     RelatednessStatus,
     assess_relatedness,
     classify,
+    resolve_reviewed_iteration,
     sha_matches,
 )
 from .comment_format import (
     DefaultCommenter,
     min_severity_view,
     severity_ordered,
+    summary_stable_hash,
     with_publication_footer,
+    with_summary_scope,
 )
 from .pr_iterations import (
     IterationRef,
@@ -53,6 +60,7 @@ from .pr_iterations import (
 )
 from .pr_labels import PrLabelClient, stamp_adoption_label
 from .pr_threads import PostResult, PreparedComment, PrThreadPoster
+from .publication_ownership import PublicationOwnership, canonical_pr_identity
 from .publish import PublishableFinding
 from .review_record import append_metadata, load_review_record
 
@@ -83,6 +91,7 @@ class PublishReport:
     already_published: bool = False
     version_label: str | None = None
     label_action: str = "skipped"  # added | present | replaced | skipped | failed | dry-run
+    partial_error: str | None = None
 
     @property
     def posted(self) -> int:
@@ -99,7 +108,7 @@ class PublishReport:
             self.summary_result is not None
             and self.summary_result.status in ("failed", "ambiguous")
         )
-        return finding_failures + summary_failure
+        return finding_failures + summary_failure + int(self.partial_error is not None)
 
     @property
     def summary_status(self) -> str:
@@ -119,19 +128,27 @@ def resolve_publish_pr(
 ) -> PrReference:
     """Resolve the target PR: the persisted ``subject`` provenance, optionally overridden.
 
-    A ``--pr`` override is identity-checked against the persisted provenance —
-    org/project/repo must match — so a publish can never be redirected onto a
-    different repository than the one that was reviewed (E10).
+    An override must name the same canonical repository AND pull request as the
+    persisted PR provenance. Branch/evaluation sessions can explicitly name a PR.
     """
     persisted = _pr_from_subject(subject)
     if override:
         url_for_override = remote_url or (subject or {}).get(K.SUBJECT_REMOTE_URL)
-        chosen = parse_pr_reference(override, url_for_override)
+        chosen = _parse_publication_pr(override, url_for_override)
         if persisted is not None and not _same_repo(chosen, persisted):
             raise ValueError(
                 "--pr override targets a different repository than the reviewed "
                 f"session ({chosen.org}/{chosen.project}/{chosen.repo_name} vs "
                 f"{persisted.org}/{persisted.project}/{persisted.repo_name}); refusing."
+            )
+        if persisted is not None and chosen.pr_id != persisted.pr_id:
+            raise ValueError(
+                "--pr override targets a different pull request than the reviewed "
+                "session; refusing."
+            )
+        if persisted is None and (subject or {}).get(K.SUBJECT_MODE) == "pr":
+            raise ValueError(
+                "PR publication requires persisted PR identity; requires a new review."
             )
         return chosen
     if persisted is None:
@@ -155,7 +172,7 @@ def _pr_from_subject(subject: dict | None) -> PrReference | None:
     if pr_id is None or not remote_url:
         return None
     try:
-        ref = parse_pr_reference(str(pr_id), remote_url)
+        ref = _parse_publication_pr(str(pr_id), remote_url)
     except ValueError:
         return None
     title = subject.get(K.SUBJECT_PR_TITLE)
@@ -164,12 +181,22 @@ def _pr_from_subject(subject: dict | None) -> PrReference | None:
     return ref
 
 
+def _parse_publication_pr(value: str, remote_url: str | None) -> PrReference:
+    pr = parse_pr_reference(value, remote_url)
+    if not value.strip().startswith("http"):
+        # The numeric-reference parser retains URL-encoded remote components;
+        # full PR URLs are already decoded. Decode at this boundary exactly once.
+        pr = replace(
+            pr,
+            org=unquote(pr.org),
+            project=unquote(pr.project),
+            repo_name=unquote(pr.repo_name),
+        )
+    return pr
+
+
 def _same_repo(a: PrReference, b: PrReference) -> bool:
-    return (
-        a.org.lower() == b.org.lower()
-        and a.project.lower() == b.project.lower()
-        and a.repo_name.lower() == b.repo_name.lower()
-    )
+    return canonical_pr_identity(a)[:-1] == canonical_pr_identity(b)[:-1]
 
 
 def build_prepared_comments(
@@ -181,6 +208,7 @@ def build_prepared_comments(
     session_reference: str,
     change_tracking_ids: dict[str, int] | None = None,
     commenter: Commenter | None = None,
+    ownership: PublicationOwnership | None = None,
 ) -> tuple[list[PreparedComment], int, int, list[str]]:
     """Classify + render each finding into a :class:`PreparedComment`.
 
@@ -230,15 +258,20 @@ def build_prepared_comments(
             general += 1
 
         is_inline = decision.kind == "inline"
+        content = render(finding, decision, session_id=session_id)
+        stable_hash = finding.stable_hash
+        if ownership is not None:
+            content, stable_hash = ownership.wrap(content, finding.id, stable_hash)
         prepared.append(
             PreparedComment(
                 finding_id=finding.id,
-                stable_hash=finding.stable_hash,
+                stable_hash=stable_hash,
                 content=with_publication_footer(
-                    render(finding, decision, session_id=session_id),
+                    content,
                     configuration,
                     session_reference,
                     source_agents=finding.source_agents,
+                    reviewed_changes=ownership.reviewed_changes() if ownership else None,
                 ),
                 file_path=decision.file_path if is_inline else None,
                 start_line=decision.start_line if is_inline else None,
@@ -377,6 +410,8 @@ def run_publish(
     changes_fetcher: Callable[[PrReference, int], dict[str, int]] | None = None,
     pr_source_ref_fetcher: Callable[[PrReference], str | None] | None = None,
     label_client_factory: Callable[[PrReference], PrLabelClient] | None = None,
+    metadata_fetcher: Callable[[PrReference], PrMetadata] | None = None,
+    review_complete: bool | None = None,
 ) -> PublishReport:
     """Execute the publish pipeline against a parity-checked result."""
     if not session_dir or not session_dir.strip():
@@ -386,6 +421,23 @@ def run_publish(
     reviewed_sha = (subject or {}).get(K.SUBJECT_SOURCE_SHA)
     reviewed_branch = (subject or {}).get(K.SUBJECT_SOURCE_BRANCH)
     changed_files = list((diff_stat or {}).get("changedFiles") or [])
+    ownership = None
+    saved_pr = _pr_from_subject(subject) is not None or (subject or {}).get(K.SUBJECT_MODE) == "pr"
+    if saved_pr or REVIEW_SCOPE_KEY in (subject or {}):
+        ownership = PublicationOwnership.from_subject(pr, subject or {}, Path(session_dir).name)
+    pr_snapshot = ownership is not None and ownership.review_mode == "pr"
+    if pr_snapshot and ownership is not None:
+        _require_current_snapshot(ownership, metadata_fetcher or fetch_pr_metadata)
+        if ownership.scope.kind == "incremental":
+            cumulative = (subject or {}).get("prChangedFiles")
+            if not isinstance(cumulative, list) or not all(
+                isinstance(path, str) for path in cumulative
+            ):
+                raise ValueError(
+                    "Incremental PR publication requires saved cumulative prChangedFiles; "
+                    "requires a new review."
+                )
+            changed_files = cumulative
 
     all_findings = result.all_findings
     # The configuration/CLI severity floor gates the per-finding comment threads:
@@ -400,19 +452,36 @@ def run_publish(
         inline=0,
         general=0,
     )
-    if not all_findings:
-        return report
-
     # Verify the session's review relates to this PR, and (best-effort) resolve the
     # reviewed iteration up front so BOTH the dry-run preview and the live post
     # carry the true iterationContext / downgrade.
-    relatedness = assess_relatedness_for_pr(
-        pr,
-        reviewed_sha,
-        reviewed_branch,
-        iteration_fetcher or fetch_pr_iterations,
-        pr_source_ref_fetcher or fetch_pr_source_ref,
-    )
+    if pr_snapshot and ownership is not None:
+        try:
+            iterations = (iteration_fetcher or fetch_pr_iterations)(pr)
+            resolution = resolve_reviewed_iteration(
+                iterations, ownership.source_sha, ownership.target_sha
+            )
+        except Exception:
+            resolution = IterationResolution(
+                None,
+                f"could not fetch PR #{pr.pr_id} iterations; snapshot-labelled general threads",
+            )
+        relatedness = Relatedness(
+            RelatednessStatus.RELATED_ANCHORED
+            if resolution.ordinal is not None
+            else RelatednessStatus.UNCONFIRMABLE,
+            resolution.ordinal,
+            resolution.reason,
+        )
+    else:
+        # Branch/evaluation publications retain their existing source-only semantics.
+        relatedness = assess_relatedness_for_pr(
+            pr,
+            reviewed_sha,
+            reviewed_branch,
+            iteration_fetcher or fetch_pr_iterations,
+            pr_source_ref_fetcher or fetch_pr_source_ref,
+        )
     report.relatedness_status = relatedness.status.value
     # Confirmed wrong PR: refuse to post (no override). A dry-run still surfaces the
     # verdict (below) and writes the preview rather than failing.
@@ -439,12 +508,38 @@ def run_publish(
         session_reference,
         change_tracking_ids,
         commenter,
+        ownership,
     )
     summary = commenter.render_summary(
-        session_reference, result.verdict, all_findings, published=view
+        session_reference,
+        result.verdict,
+        all_findings,
+        published=view,
     )
+    if not all_findings:
+        summary += (
+            "\n\nZero findings does not establish complete review coverage. "
+            "Unreported coverage remains unknown."
+        )
+    summary_identity = session_reference
+    if ownership is not None:
+        notices: list[str] = []
+        if ownership.scope.kind == "incremental":
+            notices.append("Earlier changes were not re-reviewed.")
+        if review_complete is not True:
+            notices.append(
+                "**Saved review coverage is incomplete or unknown; not a whole-PR approval.**"
+            )
+        summary = with_summary_scope(summary, ownership.reviewed_changes(), notices=notices)
+        summary_identity = ownership.run_id
+        summary, _ = ownership.wrap(
+            summary,
+            f"__summary__:{ownership.run_id}",
+            summary_stable_hash(ownership.run_id, all_findings),
+        )
+    else:
+        summary = _scope_summary_watermark(summary, session_reference)
     summary = with_publication_footer(summary, configuration, session_reference)
-    summary = _scope_summary_watermark(summary, session_reference)
 
     from .. import __version__
 
@@ -460,6 +555,7 @@ def run_publish(
             adoption_record.configuration_name,
             adoption_record.installation_source,
             graph_config_sha=adoption_record.graph_config_sha,
+            schema_version=adoption_record.schema_version,
         )
     else:
         report.version_label = encode_label(
@@ -488,33 +584,75 @@ def run_publish(
         status=4,
     )
 
-    if prepared:
-        report.results = poster.publish(list(reversed(prepared)))
-    summary_results = poster.publish_summary(
-        summary_comment,
-        summary_identity=session_reference,
-        legacy_summary_identities=(result.session_id,),
-        force_recreate=any(item.status == "posted" for item in report.results),
-    )
-    report.summary_result = summary_results[0] if summary_results else None
+    try:
+        if prepared:
+            report.results = poster.publish(list(reversed(prepared)))
+        summary_results = poster.publish_summary(
+            summary_comment,
+            summary_identity=summary_identity,
+            legacy_summary_identities=() if ownership is not None else (result.session_id,),
+            force_recreate=any(item.status == "posted" for item in report.results),
+        )
+        report.summary_result = summary_results[0] if summary_results else None
+    except Exception as err:
+        report.partial_error = (
+            f"Partial publication: comment writes may have landed; retry this saved run. {err}"
+        )
     report.already_published = (
         report.summary_result is not None
         and report.summary_result.status == "skipped"
         and all(item.status == "skipped" for item in report.results)
     )
 
-    if report.summary_result is not None and report.summary_result.status in {
-        "posted",
-        "skipped",
-    }:
-        report.version_label, report.label_action = stamp_adoption_label(
-            pr,
-            report.version_label,
-            client_factory=label_client_factory,
-        )
+    if pr_snapshot and ownership is not None:
+        try:
+            _require_current_snapshot(ownership, metadata_fetcher or fetch_pr_metadata)
+        except (ValueError, RuntimeError) as err:
+            report.partial_error = f"Partial/stale publication after comment writes: {err}"
+            report.label_action = "skipped"
+            return report
+
+    if (
+        report.partial_error is None
+        and report.summary_result is not None
+        and report.summary_result.status
+        in {
+            "posted",
+            "skipped",
+        }
+    ):
+        try:
+            report.version_label, report.label_action = stamp_adoption_label(
+                pr,
+                report.version_label,
+                client_factory=label_client_factory,
+            )
+        except (RuntimeError, OSError, ValueError):
+            report.label_action = "failed"
     else:
         report.label_action = "failed"
+    if pr_snapshot and ownership is not None:
+        try:
+            _require_current_snapshot(ownership, metadata_fetcher or fetch_pr_metadata)
+        except (ValueError, RuntimeError) as err:
+            report.partial_error = f"Partial/stale publication after writes: {err}"
     return report
+
+
+def _require_current_snapshot(
+    ownership: PublicationOwnership,
+    fetcher: Callable[[PrReference], PrMetadata],
+) -> None:
+    try:
+        metadata = fetcher(ownership.pr)
+        current = (metadata.target_commit_sha, metadata.source_commit_sha)
+    except Exception as err:
+        raise RuntimeError("Could not verify current PR target/source snapshot; refusing.") from err
+    if current != (ownership.target_sha, ownership.source_sha):
+        raise ValueError(
+            "Stale PR snapshot: current target/source differ from the saved review; "
+            "requires a new review."
+        )
 
 
 def _summary_hash_from(summary: str) -> str:

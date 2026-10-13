@@ -162,6 +162,24 @@ def test_conditional_edge_when_roundtrips():
     assert rec["edges"][0]["when"] == {"all": [{"field": "risk", "in": ["high", "critical"]}]}
 
 
+def test_reasoning_effort_roundtrips():
+    from roundtable.graph.model import GraphEntry
+
+    entry = GraphEntry(
+        key="Reasoner",
+        prompt_path="Reasoner.agent.md",
+        edges=(),
+        emoji="x",
+        model="gpt-5.6-sol",
+        reasoning_effort="high",
+    )
+
+    record = entry_to_dict(entry)
+
+    assert record["reasoning_effort"] == "high"
+    assert record_to_entry(record) == entry
+
+
 def test_fan_out_roundtrips():
     """A ``kind: map`` node's ``fan_out`` spec survives serialize/deserialize."""
     from roundtable.graph.model import Edge, FanOut, GraphEntry

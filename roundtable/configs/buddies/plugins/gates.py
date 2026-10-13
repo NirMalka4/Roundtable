@@ -36,8 +36,9 @@ loudly rather than silently disabling a gate.
 
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from roundtable.plugins import (
@@ -54,6 +55,13 @@ from roundtable.validation import (
     nullish,
 )
 
+from .evidence import (
+    REPOSITORY_KINDS,
+    RETRIEVED_KINDS,
+    evidence_sources,
+    matching_execution_calls,
+    source_matches_anchor,
+)
 from .verdict import RULING_MATRIX
 
 
@@ -176,7 +184,8 @@ def claims_coverage_simulation(request: SimulationRequest, /) -> dict[str, Any]:
                 ),
                 "evidence": [
                     {
-                        "file": cited_file,
+                        "source": "repository",
+                        "reference": cited_file,
                         "observation": f"{identifier} reached adjudication",
                         "role": "verification",
                     }
@@ -542,34 +551,22 @@ def _command_text(args: Any) -> str:
     return "" if args is None else str(args)
 
 
-def _execution_bound(tool_calls: Any, runner_tools: Sequence[str], patterns: Sequence[str]) -> bool:
-    """True iff the agent made ≥1 SUCCESSFUL runner-tool call whose command matches a
-    runner pattern — the per-agent binding for a ``measured`` evidence claim."""
-    if not isinstance(tool_calls, list):
+def _runner_call(call: Any, runner_tools: Sequence[str], patterns: Sequence[str]) -> bool:
+    if not isinstance(call, dict) or call.get("ok") is not True:
         return False
-    tools = {t.lower() for t in runner_tools}
-    for call in tool_calls:
-        if not isinstance(call, dict) or call.get("ok") is not True:
-            continue
-        name = call.get("name")
-        if not isinstance(name, str) or name.lower() not in tools:
-            continue
-        text = _command_text(call.get("args"))
-        if any(re.search(p, text, re.IGNORECASE) for p in patterns):
-            return True
-    return False
+    name = call.get("name")
+    if not isinstance(name, str) or name.lower() not in {t.lower() for t in runner_tools}:
+        return False
+    text = _command_text(call.get("args"))
+    return any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
 
 
 def execution_backed_evidence_gate(request: GateRequest, /) -> list[Diagnostic]:
     """A finding that claims ``measured`` evidence must be backed by a real run.
 
     E-FAITH guard: an agent's fluent "measured" claim is not proof it executed anything.
-    Binds the claim to telemetry — a successful runner tool call
-    (``context['tool_calls']`` entries ``{name, args, ok}``) whose command matches a
-    config-owned runner pattern. Granularity is per-agent (telemetry is not per-finding):
-    ONE bound run covers every ``measured`` claim by this agent; it does not attest
-    each finding independently. If the agent ran nothing matching, each ``measured``
-    finding is flagged so the graph's ERROR override retries it as ``inferred``.
+    Binds each finding to one successful runner tool call through its execution source's
+    safe operation and target. A run for one target does not attest an unrelated finding.
     Neutral diagnostics; the manifest default remains WARN for consumers without that
     strict policy. Field-name-agnostic via ``requires``; absent telemetry is unbound.
     """
@@ -577,20 +574,259 @@ def execution_backed_evidence_gate(request: GateRequest, /) -> list[Diagnostic]:
     runner_tools = request.params.get("runner_tools", _DEFAULT_RUNNER_TOOLS)
     runner_patterns = request.params.get("runner_patterns", _DEFAULT_RUNNER_PATTERNS)
     evidence_field = _evidence_field(request)
-    if _execution_bound(request.context.get("tool_calls"), runner_tools, runner_patterns):
-        return []
+    tool_calls = request.context.get("tool_calls")
     target = measured_value.strip().lower()
     diags: list[Diagnostic] = []
     for i, finding in request.findings():
         value = js_str(nullish(finding.get(evidence_field, MISSING), "")).strip().lower()
-        if value == target:
+        all_sources = evidence_sources(finding)
+        sources = tuple(
+            (source_index, source)
+            for source_index, source in enumerate(all_sources)
+            if source.get("kind") == "execution"
+        )
+        if value != target and sources:
             diags.append(
                 Diagnostic(
-                    f"findings[{i}].{evidence_field}",
-                    f"claims {measured_value!r} evidence but no successful test/coverage run "
-                    "was recorded for this agent — treat as inferred",
+                    f"findings[{i}].evidence_sources",
+                    "an inferred finding cannot claim executed evidence",
                 )
             )
+            continue
+        if value != target:
+            continue
+        if not sources:
+            diags.append(
+                Diagnostic(
+                    f"findings[{i}].evidence_sources",
+                    f"claims {measured_value!r} evidence but names no execution source",
+                )
+            )
+            continue
+        for source_index, source in sources:
+            matches = tuple(
+                call
+                for call in matching_execution_calls(source, tool_calls)
+                if _runner_call(call, runner_tools, runner_patterns)
+            )
+            if len(matches) == 1:
+                continue
+            message = (
+                "does not match a successful runner call"
+                if not matches
+                else "matches more than one successful runner call; use a more specific target"
+            )
+            diags.append(
+                Diagnostic(
+                    f"findings[{i}].evidence_sources[{source_index}]",
+                    message,
+                )
+            )
+    return diags
+
+
+def _successful_call_contains_reference(source: Mapping[str, Any], calls: Any) -> bool:
+    if not isinstance(calls, list):
+        return False
+    reference = str(source.get("reference") or "").strip().casefold()
+    if not reference:
+        return False
+    for call in calls:
+        if not isinstance(call, dict) or call.get("ok") is not True:
+            continue
+        name = str(call.get("name") or "").casefold()
+        args = call.get("args")
+        text = f"{name} {args}".casefold()
+        if reference in text:
+            return True
+    return False
+
+
+def evidence_provenance_gate(request: GateRequest, /) -> list[Diagnostic]:
+    """Require each source declaration to resolve to an anchor or successful read."""
+    diags: list[Diagnostic] = []
+    calls = request.context.get("tool_calls")
+    for finding_index, finding in request.findings():
+        anchors = finding.get("anchors")
+        anchor_rows = (
+            [a for a in anchors if isinstance(a, dict)] if isinstance(anchors, list) else []
+        )
+        for source_index, source in enumerate(evidence_sources(finding)):
+            path = f"findings[{finding_index}].evidence_sources[{source_index}]"
+            kind = source.get("kind")
+            basis = source.get("basis")
+            if kind in REPOSITORY_KINDS:
+                if basis != "inspected":
+                    diags.append(
+                        Diagnostic(f"{path}.basis", "repository evidence must be inspected")
+                    )
+                if not any(source_matches_anchor(source, anchor) for anchor in anchor_rows):
+                    diags.append(
+                        Diagnostic(
+                            f"{path}.reference",
+                            "must identify a repository path cited by this finding's anchors",
+                        )
+                    )
+            elif kind == "execution":
+                if basis != "executed":
+                    diags.append(Diagnostic(f"{path}.basis", "execution evidence must be executed"))
+            elif kind in RETRIEVED_KINDS:
+                if basis != "retrieved":
+                    diags.append(Diagnostic(f"{path}.basis", "external evidence must be retrieved"))
+                if not any(
+                    source_matches_anchor(source, anchor) for anchor in anchor_rows
+                ) and not _successful_call_contains_reference(source, calls):
+                    diags.append(
+                        Diagnostic(
+                            f"{path}.reference",
+                            "must resolve to a cited external anchor or successful retrieval call",
+                        )
+                    )
+    return diags
+
+
+_REVIEWER_TO_JUDGE_SOURCE = {
+    "repository_code": "repository",
+    "repository_test": "repository",
+    "repository_doc": "repository",
+    "execution": "execution",
+    "pull_request": "pull_request",
+    "history": "history",
+    "work_item": "work_item",
+    "wiki": "wiki",
+    "dependency_graph": "dependency_graph",
+    "external_documentation": "external_documentation",
+}
+
+
+def _fenced_json_objects(values: Any) -> list[dict[str, Any]]:
+    if not isinstance(values, dict):
+        return []
+    payloads: list[dict[str, Any]] = []
+    for value in values.values():
+        if not isinstance(value, str):
+            continue
+        for raw in re.findall(r"```json\s*(.*?)```", value, re.DOTALL | re.IGNORECASE):
+            try:
+                payload = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(payload, dict):
+                payloads.append(payload)
+    return payloads
+
+
+def _allowed_judge_sources(request: GateRequest) -> list[dict[str, Any]]:
+    allowed: list[dict[str, Any]] = []
+    for payload in _fenced_json_objects(request.context.get("upstream_responses")):
+        findings = payload.get("findings")
+        for finding in findings if isinstance(findings, list) else ():
+            for source in evidence_sources(finding) if isinstance(finding, dict) else ():
+                source_kind = source.get("kind")
+                judge_source = (
+                    _REVIEWER_TO_JUDGE_SOURCE.get(source_kind)
+                    if isinstance(source_kind, str)
+                    else None
+                )
+                reference = source.get("reference")
+                if not isinstance(judge_source, str) or not isinstance(reference, str):
+                    continue
+                item = {"source": judge_source, "reference": reference}
+                if judge_source == "execution":
+                    verified = source.get("verified_execution")
+                    if not isinstance(verified, dict):
+                        continue
+                    operation = source.get("operation")
+                    if not isinstance(operation, str):
+                        continue
+                    item.update(verified)
+                    item["operation"] = operation
+                allowed.append(item)
+    return allowed
+
+
+def _source_record_matches(item: Mapping[str, Any], allowed: Mapping[str, Any]) -> bool:
+    if item.get("source") != allowed.get("source"):
+        return False
+    if (
+        str(item.get("reference") or "").strip().casefold()
+        != str(allowed.get("reference") or "").strip().casefold()
+    ):
+        return False
+    if item.get("source") != "execution":
+        return True
+    return all(
+        item.get(field) == allowed.get(field)
+        for field in ("execution_ref", "operation", "tool", "status", "exit_code")
+        if field in item or field in allowed
+    )
+
+
+def _judge_tool_retrieved(item: Mapping[str, Any], calls: Any) -> bool:
+    if not isinstance(calls, list):
+        return False
+    reference = str(item.get("reference") or "").strip().casefold()
+    source = str(item.get("source") or "")
+    expected = {
+        "pull_request": ("pull_request",),
+        "history": ("commit", "history"),
+        "work_item": ("work_item",),
+        "wiki": ("wiki",),
+        "dependency_graph": ("repo_", "directory", "file_content"),
+        "external_documentation": ("web_fetch",),
+    }.get(source, ())
+    for call in calls:
+        if not isinstance(call, dict) or call.get("ok") is not True:
+            continue
+        name = str(call.get("name") or "").casefold()
+        if expected and not any(fragment in name for fragment in expected):
+            continue
+        if reference and reference in f"{name} {call.get('args')}".casefold():
+            return True
+    return False
+
+
+def source_aware_evidence_gate(request: GateRequest, /) -> list[Diagnostic]:
+    """Validate Judge evidence against changed files and retained provenance."""
+    changed = {
+        str(path).replace("\\", "/").casefold()
+        for path in request.context.get("changed_files") or ()
+        if isinstance(path, str)
+    }
+    allowed = _allowed_judge_sources(request)
+    calls = request.context.get("tool_calls")
+    diags: list[Diagnostic] = []
+    for claim_index, claim in request.findings("claims"):
+        for field in ("evidence", "counter_evidence"):
+            rows = claim.get(field)
+            if not isinstance(rows, list):
+                continue
+            for item_index, item in enumerate(rows):
+                if not isinstance(item, dict):
+                    continue
+                path = f"claims[{claim_index}].{field}[{item_index}]"
+                source = item.get("source")
+                if source == "repository":
+                    reference = str(item.get("reference") or "").replace("\\", "/").casefold()
+                    if changed and reference not in changed:
+                        diags.append(
+                            Diagnostic(
+                                f"{path}.reference",
+                                "repository evidence is outside the changed files; keep it only "
+                                "when it independently decides the claim",
+                            )
+                        )
+                    continue
+                if any(_source_record_matches(item, record) for record in allowed):
+                    continue
+                if source != "execution" and _judge_tool_retrieved(item, calls):
+                    continue
+                diags.append(
+                    Diagnostic(
+                        f"{path}.reference",
+                        "must resolve to retained reviewer provenance or a successful granted read",
+                    )
+                )
     return diags
 
 
@@ -625,4 +861,6 @@ register_gate_function("primary_source_selection", primary_source_selection_gate
 register_gate_function("remediation_draft_shape", remediation_draft_shape_gate)
 register_gate_function("remediation_decisions", remediation_decisions_gate)
 register_gate_function("execution_backed_evidence", execution_backed_evidence_gate)
+register_gate_function("evidence_provenance", evidence_provenance_gate)
+register_gate_function("source_aware_evidence", source_aware_evidence_gate)
 register_gate_function("claim_consistency", claim_consistency_gate)

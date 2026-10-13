@@ -14,8 +14,23 @@ _REVIEW_GROUPS = {
     "installationSource",
     "toolVersion",
     "verdict",
+    "reviewScope",
 }
-_FINDING_GROUPS = {"severity", "category", "agent"}
+_FINDING_GROUPS = {"severity", "category", "agent", "reviewScope"}
+
+
+def review_scope_kind(record: ReviewRecord) -> str:
+    return record.review_scope.kind if record.review_scope is not None else "legacy"
+
+
+def filter_review_scope(
+    records: tuple[ReviewRecord, ...], review_scope: str = "all"
+) -> tuple[ReviewRecord, ...]:
+    if review_scope not in {"all", "full", "incremental", "legacy"}:
+        raise ValueError("review_scope must be all, full, incremental, or legacy")
+    if review_scope == "all":
+        return records
+    return tuple(record for record in records if review_scope_kind(record) == review_scope)
 
 
 def _review_group(record: ReviewRecord, group_by: str) -> str:
@@ -26,6 +41,7 @@ def _review_group(record: ReviewRecord, group_by: str) -> str:
         "installationSource": record.installation_source,
         "toolVersion": record.tool_version,
         "verdict": record.verdict,
+        "reviewScope": review_scope_kind(record),
     }[group_by]
 
 
@@ -45,8 +61,9 @@ def read_jsonl(path: str | Path) -> tuple[ReviewRecord, ...]:
 
 
 def query_records(
-    records: tuple[ReviewRecord, ...], metric: str, group_by: str
+    records: tuple[ReviewRecord, ...], metric: str, group_by: str, *, review_scope: str = "all"
 ) -> dict[str, object]:
+    records = filter_review_scope(records, review_scope)
     if metric not in {"prs", "reviews", "findings"}:
         raise ValueError("metric must be prs, reviews, or findings")
     allowed = _FINDING_GROUPS if metric == "findings" else _REVIEW_GROUPS
@@ -74,6 +91,7 @@ def query_records(
                 "severity": (finding.severity,),
                 "category": (finding.category,),
                 "agent": finding.agents,
+                "reviewScope": (review_scope_kind(record),),
             }[group_by]
             for key in keys:
                 totals[key] = totals.get(key, 0) + 1
@@ -89,8 +107,10 @@ def query_records(
     }
 
 
-def query_jsonl(path: str | Path, metric: str, group_by: str) -> dict[str, object]:
-    return query_records(read_jsonl(path), metric, group_by)
+def query_jsonl(
+    path: str | Path, metric: str, group_by: str, *, review_scope: str = "all"
+) -> dict[str, object]:
+    return query_records(read_jsonl(path), metric, group_by, review_scope=review_scope)
 
 
 def render_table(result: dict[str, object]) -> str:

@@ -83,12 +83,14 @@ agents:
   - web_fetch
   - ado-code-read/repo_get_pull_request_by_id
   - ado-code-read/repo_get_pull_request_changes
-  model: gpt-5.6-sol
+  model: gpt-5.3-codex
+  reasoning_effort: medium
   timeout_seconds: 720
   output_schema: bigoh.schema.yaml
   ovg_gates:
   - gate: json_schema
   - gate: grounded_anchors
+  - gate: evidence_provenance
   - gate: remediation_draft_shape
 
 # Behavioral correctness. Deliberately narrow tools: the diff arrives on the
@@ -111,12 +113,14 @@ agents:
   - read_powershell
   - stop_powershell
   - list_powershell
-  model: gpt-5.6-sol
-  timeout_seconds: 720
+  model: gpt-6.1-sol
+  reasoning_effort: high
+  timeout_seconds: 1200
   output_schema: countercase.schema.yaml
   ovg_gates:
   - gate: json_schema
   - gate: grounded_anchors
+  - gate: evidence_provenance
   - gate: remediation_draft_shape
   # Same E-FAITH policy as RedGreen: `measured` must bind to a real run or retry.
   - gate: execution_backed_evidence
@@ -149,6 +153,7 @@ agents:
   - ado-code-read/wiki_list_pages
   - ado-code-read/wiki_get_page_content
   model: gpt-5.6-sol
+  reasoning_effort: medium
   # `knowledge_based_answer` may consume its full 900-second server budget;
   # reserve five minutes for repository/ADO corroboration and terminal output.
   # Deep plan/execute is excluded because it can pull/clone workspaces and
@@ -158,6 +163,7 @@ agents:
   ovg_gates:
   - gate: json_schema
   - gate: grounded_anchors
+  - gate: evidence_provenance
   - gate: remediation_draft_shape
 
 - key: redgreen
@@ -183,11 +189,13 @@ agents:
     read_powershell:
       poll_cap_seconds: 30
   model: gpt-5.6-sol
+  reasoning_effort: medium
   timeout_seconds: 720
   output_schema: redgreen.schema.yaml
   ovg_gates:
   - gate: json_schema
   - gate: grounded_anchors
+  - gate: evidence_provenance
   - gate: remediation_draft_shape
   - gate: execution_backed_evidence
     level: error
@@ -213,11 +221,13 @@ agents:
   - ado-code-read/repo_get_repo_by_name_or_id
   - ado-code-read/repo_get_branch_by_name
   model: gpt-5.6-sol
+  reasoning_effort: medium
   timeout_seconds: 720
   output_schema: smellcheck.schema.yaml
   ovg_gates:
   - gate: json_schema
   - gate: grounded_anchors
+  - gate: evidence_provenance
   - gate: remediation_draft_shape
 
 - key: taintcheck
@@ -245,12 +255,14 @@ agents:
   - ado-code-read/repo_list_directory
   - ado-code-read/repo_get_repo_by_name_or_id
   - ado-code-read/repo_get_branch_by_name
-  model: gpt-5.6-sol
+  model: gpt-6.1-sol
+  reasoning_effort: high
   timeout_seconds: 720
   output_schema: taintcheck.schema.yaml
   ovg_gates:
   - gate: json_schema
   - gate: grounded_anchors
+  - gate: evidence_provenance
   - gate: remediation_draft_shape
 
 # ── Finding Index: fan-in of every reviewer's findings into one dossier ──────
@@ -329,6 +341,7 @@ agents:
   - ado-code-read/wit_get_work_item
   - ado-code-read/wiki_get_page_content
   model: gpt-5.6-sol
+  reasoning_effort: high
   output_schema: judge.schema.yaml
   ovg_gates:
   - gate: json_schema
@@ -377,14 +390,15 @@ agents:
   - ado-code-read/wit_get_work_item
   - ado-code-read/wiki_list_pages
   - ado-code-read/wiki_get_page_content
-  model: gpt-5.6-sol
+  model: grok-4.7
+  reasoning_effort: medium
   output_schema: remedy_scout.schema.yaml
   ovg_gates:
   - gate: json_schema
   - gate: remediation_decisions
     params:
       tool_output_names: [view]
-  timeout_seconds: 720
+  timeout_seconds: 1200
   terminal: true
 
 # ── Verdict: the output-contract sink node (unique out-degree-0 node) ─────────

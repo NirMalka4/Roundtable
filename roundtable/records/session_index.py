@@ -93,6 +93,10 @@ def _row_from_trace(session_dir_name: str, trace: dict[str, Any]) -> dict[str, A
                 row[key] = usage[key]
     subject = trace.get(overlay.SUBJECT)
     if isinstance(subject, dict):
+        from roundtable.types import REVIEW_SCOPE_KEY
+
+        if REVIEW_SCOPE_KEY in subject:
+            row[REVIEW_SCOPE_KEY] = subject[REVIEW_SCOPE_KEY]
         for key in (
             overlay.SUBJECT_MODE,
             overlay.SUBJECT_REPO,
@@ -103,6 +107,7 @@ def _row_from_trace(session_dir_name: str, trace: dict[str, Any]) -> dict[str, A
             overlay.SUBJECT_SOURCE_BRANCH,
             overlay.SUBJECT_SOURCE_SHA,
             overlay.SUBJECT_BASE_SHA,
+            "targetSha",
         ):
             if key in subject:
                 row[key] = subject[key]

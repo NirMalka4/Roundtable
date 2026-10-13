@@ -15,6 +15,7 @@ from dataclasses import asdict
 from datetime import datetime
 
 from roundtable.backend import BillingValue, format_ai_credits
+from roundtable.types import REVIEW_SCOPE_KEY, ReviewScope
 
 from .layout import BundledEdge, LayoutResult, compute_layout
 from .loader import AgentNode, ReportModel, RunMeta
@@ -307,6 +308,11 @@ def _subject_card(meta: RunMeta) -> str:
         rows.append(("Repo", _link(remote, html.escape(str(s["repo"])), external=True)))
     if s.get("mode"):
         rows.append(("Mode", html.escape(str(s["mode"]))))
+    scope = s.get(REVIEW_SCOPE_KEY)
+    if isinstance(scope, dict):
+        parsed = ReviewScope.from_dict(scope)
+        interval = parsed.diff_range(s["sourceSha"])
+        rows.append(("Review scope", html.escape(f"{parsed.kind}: {interval}")))
     if s.get("prId"):
         title = html.escape(str(s.get("prTitle") or ""))
         label = f"#{html.escape(str(s['prId']))}" + (f" {title}" if title else "")
@@ -365,6 +371,11 @@ def _overview(model: ReportModel) -> str:
         (
             "Verdict",
             f"<b>{html.escape(meta.verdict)}</b> {html.escape(meta.verdict_icon)}"
+            + (
+                " <span class='tag warn'>delta only; not full-PR approval</span>"
+                if meta.subject.get(REVIEW_SCOPE_KEY, {}).get("kind") == "incremental"
+                else ""
+            )
             + (" <span class='tag warn'>overridden</span>" if meta.verdict_overridden else ""),
         ),
         ("Findings", html.escape(json.dumps(meta.counts))),

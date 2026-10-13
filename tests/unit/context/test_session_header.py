@@ -76,14 +76,14 @@ def test_build_session_header_emits_repository_access_when_workspace_given():
             source_sha="abc123",
             diff_stats=DiffStats(2, 10, 3),
             workspace_path=r"C:\ws\worktree",
-            review_mode="clone-worktree",
+            review_mode="managed-snapshot",
         )
     )
     assert "## Repository Access" in header
     assert "target_mode: open_world" in header
     assert "Target mode: **open_world**" in header
     assert 'workspace_path: "C:\\\\ws\\\\worktree"' in header
-    assert 'review_mode: "clone-worktree"' in header
+    assert 'review_mode: "managed-snapshot"' in header
     # The access stanza sits before the terminating separator, not after it.
     assert header.index("Repository Access") < header.index("---\n\n")
     assert header.endswith("---\n\n")

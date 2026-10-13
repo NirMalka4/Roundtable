@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+import roundtable.inputs.replay as replay_module
 from roundtable.inputs import (
     ReplayError,
     ReplaySession,
@@ -109,12 +112,15 @@ def _session(tmp_path: Path, context, payloads: dict[str, str] | None = None) ->
         encoding="utf-8",
     )
     (session / "trace.json").write_text("{}", encoding="utf-8")
+    if context.object_bundle is not None:
+        source = tmp_path / "capture-session" / context.object_bundle.path
+        if source.is_file():
+            shutil.copy2(source, session / context.object_bundle.path)
     return session
 
 
 def _settings(tmp_path: Path) -> WorkspaceSettings:
     return WorkspaceSettings(
-        repo_search_paths=(),
         clone_cache_dir=str(tmp_path / "cache"),
         clone_cache_max_gb=1,
         clone_cache_ttl_days=1,
@@ -124,13 +130,12 @@ def _settings(tmp_path: Path) -> WorkspaceSettings:
 @pytest.mark.parametrize("mode", ["branch", "pr"])
 def test_clean_replay_restores_detached_commit_payloads_and_identity(tmp_path, mode) -> None:
     repo, base, source = _repository(tmp_path)
-    context = _capture(repo, base, source, overlay=False, mode=mode)
+    context = _capture(repo, base, source, overlay=False, mode=mode, portable_objects=True)
     session = _session(tmp_path, context)
 
     restored = restore_replay_session(
         session,
         settings=_settings(tmp_path),
-        worktree_dir=tmp_path / "restored",
     )
 
     assert _git(restored.workspace.path, "rev-parse", "HEAD") == source
@@ -145,100 +150,52 @@ def test_clean_replay_restores_detached_commit_payloads_and_identity(tmp_path, m
     assert not path.exists()
 
 
-def test_dirty_overlay_restores_binary_patch_and_reviewed_untracked_files(tmp_path) -> None:
+def test_capture_rejects_dirty_overlay_mode_with_full_review_guidance(tmp_path) -> None:
     repo, base, source = _repository(tmp_path)
-    (repo / "tracked.txt").write_bytes(b"dirty\0tracked\n")
-    (repo / "new.bin").write_bytes(b"\x00\xffnew")
-    (repo / "ignored.txt").write_text("ignored", encoding="utf-8")
-    (repo / "dist").mkdir()
-    (repo / "dist" / "generated.js").write_text("generated", encoding="utf-8")
-    context = _capture(repo, base, source, changed_files=["tracked.txt", "new.bin"])
-    session = _session(tmp_path, context)
-
-    restored = restore_replay_session(
-        session,
-        settings=_settings(tmp_path),
-        worktree_dir=tmp_path / "restored",
-    )
-
-    assert (restored.workspace.path / "tracked.txt").read_bytes() == b"dirty\0tracked\n"
-    assert (restored.workspace.path / "new.bin").read_bytes() == b"\x00\xffnew"
-    assert not (restored.workspace.path / "ignored.txt").exists()
-    assert not (restored.workspace.path / "dist" / "generated.js").exists()
-    assert context.workspace_overlay is not None
-    assert context.workspace_overlay.aggregate_size > 0
-    restored.workspace.cleanup()
+    with pytest.raises(ReplayError, match="run a full review"):
+        _capture(repo, base, source, overlay=True)
 
 
-def test_capture_rejects_unreviewed_untracked_files(tmp_path) -> None:
+@pytest.mark.parametrize("artifact_version", [None, 1, 2, 4])
+def test_replay_rejects_every_noncurrent_schema_with_precise_guidance(
+    tmp_path, artifact_version
+) -> None:
     repo, base, source = _repository(tmp_path)
-    (repo / "local-secret.txt").write_text("not part of the review", encoding="utf-8")
+    raw = _capture(repo, base, source, overlay=False).to_dict()
+    raw["version"] = artifact_version
+    raw["producerVersion"] = "4.7.0"
 
-    with pytest.raises(ReplayError, match="outside the reviewed change set"):
-        _capture(repo, base, source)
+    with pytest.raises(ReplayError) as error:
+        replay_context_from_dict(raw)
+    message = str(error.value)
+    assert repr(artifact_version) in message
+    assert "current supported version is 3" in message
+    assert "producer 4.7.0" in message
+    assert "full review" in message
 
 
-@pytest.mark.parametrize(
-    ("mutation", "message"),
-    [
-        (
-            lambda raw: raw["workspaceOverlay"]["trackedPatch"].update({"sha256": "0" * 64}),
-            "sha256 mismatch",
-        ),
-        (
-            lambda raw: raw["workspaceOverlay"]["untrackedFiles"][0].update({"path": "../x"}),
-            "unsafe replay path",
-        ),
-        (
-            lambda raw: raw["workspaceOverlay"].update({"aggregateSize": 1}),
-            "aggregate size mismatch",
-        ),
-    ],
-)
-def test_replay_contract_rejects_hash_path_and_size_tampering(tmp_path, mutation, message) -> None:
+def test_current_schema_rejects_dirty_overlay_payload(tmp_path) -> None:
     repo, base, source = _repository(tmp_path)
-    (repo / "new.txt").write_text("new", encoding="utf-8")
-    raw = _capture(repo, base, source, changed_files=["tracked.txt", "new.txt"]).to_dict()
-    mutation(raw)
+    raw = _capture(repo, base, source, overlay=False).to_dict()
+    raw["workspaceOverlay"] = {"trackedPatch": {}}
 
-    with pytest.raises(ReplayError, match=message):
+    with pytest.raises(ReplayError, match="full review"):
         replay_context_from_dict(raw)
 
 
-def test_capture_fails_instead_of_truncating_file_patch_or_aggregate(tmp_path) -> None:
+def test_session_loader_rejects_prior_schema_before_workspace_restore(tmp_path) -> None:
     repo, base, source = _repository(tmp_path)
-    (repo / "new.txt").write_bytes(b"1234")
-    with pytest.raises(ReplayError, match="untracked file exceeds"):
-        _capture(repo, base, source, changed_files=["tracked.txt", "new.txt"], max_file_bytes=3)
+    context = _capture(repo, base, source, overlay=False)
+    session = _session(tmp_path, context)
+    raw = context.to_dict()
+    raw["version"] = 2
+    raw["producerVersion"] = "4.7.0"
+    (session / "replay-context.json").write_text(json.dumps(raw), encoding="utf-8")
 
-    (repo / "new.txt").unlink()
-    (repo / "tracked.txt").write_text("dirty content\n", encoding="utf-8")
-    with pytest.raises(ReplayError, match="tracked workspace patch exceeds"):
-        _capture(repo, base, source, max_patch_bytes=3)
-
-    (repo / "new.txt").write_bytes(b"1234")
-    with pytest.raises(ReplayError, match="aggregate cap"):
-        _capture(
-            repo,
-            base,
-            source,
-            changed_files=["tracked.txt", "new.txt"],
-            max_aggregate_bytes=4,
-        )
-
-
-def test_capture_rejects_untracked_symlink_without_following_it(tmp_path) -> None:
-    repo, base, source = _repository(tmp_path)
-    target = tmp_path / "secret.txt"
-    target.write_text("secret", encoding="utf-8")
-    link = repo / "link.txt"
-    try:
-        os.symlink(target, link)
-    except OSError:
-        pytest.skip("symlinks are not available")
-
-    with pytest.raises(ReplayError, match="symlink"):
-        _capture(repo, base, source, changed_files=["tracked.txt", "link.txt"])
+    with pytest.raises(
+        ReplayError, match=r"version 2.*current supported version is 3.*full review"
+    ):
+        load_replay_session(session)
 
 
 def test_capture_sanitizes_credentials_and_preserves_ssh_username(tmp_path) -> None:
@@ -300,8 +257,7 @@ def test_replay_contract_rejects_credential_bearing_identity_url(tmp_path) -> No
         replay_context_from_dict(raw)
 
 
-def test_replay_contract_accepts_a_legacy_ado_identity_key(tmp_path) -> None:
-    """Sessions recorded before ADO hosts were collapsed must still replay."""
+def test_replay_contract_accepts_equivalent_ado_remote_identity(tmp_path) -> None:
     repo, base, source = _repository(tmp_path)
     raw = _capture(repo, base, source, overlay=False).to_dict()
     raw["repository"]["fetchUrl"] = "https://dev.azure.com/contoso/ExampleProject/_git/ExampleRepo"
@@ -368,81 +324,105 @@ def test_replay_remaps_workspace_and_saved_hint_paths(tmp_path) -> None:
 
 def test_restore_fails_for_missing_recorded_commit_and_cleans_workspace(tmp_path) -> None:
     repo, base, source = _repository(tmp_path)
-    raw = _capture(repo, base, source, overlay=False).to_dict()
+    raw = _capture(repo, base, source, overlay=False, portable_objects=True).to_dict()
     raw["revision"]["baseSha"] = "f" * 40
     context = replay_context_from_dict(raw)
     session = _session(tmp_path, context)
-    worktree = tmp_path / "restored"
 
-    with pytest.raises(ReplayError, match="base commit is unavailable"):
+    with pytest.raises(ReplayError):
         restore_replay_session(
             session,
             settings=_settings(tmp_path),
-            worktree_dir=worktree,
         )
-    assert not worktree.exists()
 
 
-def test_restore_cleans_workspace_after_overlay_application_failure(tmp_path, monkeypatch) -> None:
-    import roundtable.inputs.replay as replay_module
-
+def test_remote_replay_fallback_uses_provider_remote_mode(tmp_path, monkeypatch) -> None:
     repo, base, source = _repository(tmp_path)
-    (repo / "tracked.txt").write_text("dirty\n", encoding="utf-8")
-    context = _capture(repo, base, source)
+    raw = _capture(repo, base, source, overlay=False).to_dict()
+    raw["repository"]["fetchUrl"] = "https://dev.azure.com/org/project/_git/repo"
+    raw["repository"]["normalizedRemoteUrl"] = "dev.azure.com/org/project/repo"
+    context = replay_context_from_dict(raw)
     session = _session(tmp_path, context)
-    worktree = tmp_path / "restored"
+    captured = {}
 
-    def fail_overlay(*_args):
-        raise ReplayError("overlay failed")
+    def build(request, **_kwargs):
+        captured["request"] = request
+        return type(
+            "Workspace",
+            (),
+            {"path": repo, "cleanup": lambda self: None},
+        )()
 
-    monkeypatch.setattr(replay_module, "apply_workspace_overlay", fail_overlay)
-    with pytest.raises(ReplayError, match="overlay failed"):
+    monkeypatch.setattr(replay_module, "build_review_workspace", build)
+
+    restored = restore_replay_session(session, settings=_settings(tmp_path))
+
+    assert captured["request"].mode == "remote"
+    assert captured["request"].repo_path is None
+    assert captured["request"].remote_url == "https://dev.azure.com/org/project/_git/repo"
+    assert callable(captured["request"].authorization_resolver)
+    restored.workspace.cleanup()
+
+
+def test_remote_replay_sync_failure_is_reported_without_bundle(tmp_path, monkeypatch) -> None:
+    repo, base, source = _repository(tmp_path)
+    raw = _capture(repo, base, source, overlay=False).to_dict()
+    raw["repository"]["fetchUrl"] = "https://dev.azure.com/org/project/_git/repo"
+    raw["repository"]["normalizedRemoteUrl"] = "dev.azure.com/org/project/repo"
+    session = _session(tmp_path, replay_context_from_dict(raw))
+    monkeypatch.setattr(
+        replay_module,
+        "build_review_workspace",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            replay_module.CloneError("could not clone after mandatory sync")
+        ),
+    )
+
+    with pytest.raises(ReplayError, match="could not clone after mandatory sync"):
         restore_replay_session(
             session,
             settings=_settings(tmp_path),
-            worktree_dir=worktree,
         )
-    assert not worktree.exists()
 
 
-def test_restore_cleans_workspace_after_untracked_collision(tmp_path) -> None:
+def test_unusable_valid_bundle_falls_back_to_recorded_provider_remote(
+    tmp_path, monkeypatch
+) -> None:
     repo, base, source = _repository(tmp_path)
-    (repo / "new.txt").write_text("new", encoding="utf-8")
     raw = _capture(
         repo,
         base,
         source,
-        changed_files=["tracked.txt", "new.txt"],
+        overlay=False,
+        portable_objects=True,
     ).to_dict()
-    raw["workspaceOverlay"]["untrackedFiles"][0]["path"] = "tracked.txt"
+    raw["repository"]["fetchUrl"] = "https://dev.azure.com/org/project/_git/repo"
+    raw["repository"]["normalizedRemoteUrl"] = "dev.azure.com/org/project/repo"
     context = replay_context_from_dict(raw)
     session = _session(tmp_path, context)
-    worktree = tmp_path / "restored"
+    calls: list[str] = []
+    monkeypatch.setattr(
+        replay_module,
+        "build_bundle_workspace",
+        lambda **_kwargs: (_ for _ in ()).throw(
+            replay_module.CloneError("bundle cannot be imported")
+        ),
+    )
 
-    with pytest.raises(ReplayError, match="would overwrite repository content"):
-        restore_replay_session(
-            session,
-            settings=_settings(tmp_path),
-            worktree_dir=worktree,
-        )
-    assert not worktree.exists()
+    def build_remote(request, **_kwargs):
+        calls.append(request.mode)
+        return type(
+            "Workspace",
+            (),
+            {"path": repo, "cleanup": lambda self: None},
+        )()
 
+    monkeypatch.setattr(replay_module, "build_review_workspace", build_remote)
 
-def test_restore_reports_remote_clone_failure(tmp_path) -> None:
-    repo, base, source = _repository(tmp_path)
-    raw = _capture(repo, base, source, overlay=False).to_dict()
-    missing = tmp_path / "missing.git"
-    raw["repository"]["fetchUrl"] = str(missing)
-    raw["repository"]["normalizedRemoteUrl"] = missing.resolve().as_uri().lower()
-    context = replay_context_from_dict(raw)
-    session = _session(tmp_path, context)
+    restored = restore_replay_session(session, settings=_settings(tmp_path))
 
-    with pytest.raises(RuntimeError, match="could not clone"):
-        restore_replay_session(
-            session,
-            settings=_settings(tmp_path),
-            worktree_dir=tmp_path / "restored",
-        )
+    assert calls == ["remote"]
+    restored.workspace.cleanup()
 
 
 def test_loader_preserves_source_payload_string_meaning(tmp_path) -> None:
@@ -451,3 +431,213 @@ def test_loader_preserves_source_payload_string_meaning(tmp_path) -> None:
     session = _session(tmp_path, _capture(repo, base, source, overlay=False), payloads)
 
     assert load_replay_session(session).source_payloads == payloads
+
+
+def test_local_only_replay_restores_from_hashed_bundle_without_donor(tmp_path) -> None:
+    repo, base, source = _repository(tmp_path)
+    session = tmp_path / "portable-session"
+    session.mkdir()
+    context = capture_replay_context(
+        repo_name="repo",
+        repo_path=repo,
+        remote_url=None,
+        mode="branch",
+        source_sha=source,
+        base_sha=base,
+        source_branch="feature",
+        base_branch="main",
+        ado_identities=[],
+        changed_files=["tracked.txt"],
+        session_header=f'workspace_path: "{repo}"\n',
+        session_dir=session,
+        hint_path=None,
+        hint_grant_dir=None,
+        capture_overlay=False,
+        portable_objects=True,
+    )
+    assert context.object_bundle is not None
+    (session / "replay-context.json").write_text(json.dumps(context.to_dict()), encoding="utf-8")
+    (session / "source-payloads.json").write_text(
+        json.dumps({"ReviewDiff": "portable"}), encoding="utf-8"
+    )
+    (session / "configuration.json").write_text("{}", encoding="utf-8")
+    (session / "trace.json").write_text("{}", encoding="utf-8")
+
+    def force_remove(function, path, _error):
+        os.chmod(path, 0o700)
+        function(path)
+
+    shutil.rmtree(repo, onexc=force_remove)
+    shutil.rmtree(tmp_path / "remote.git", onexc=force_remove)
+
+    restored = restore_replay_session(
+        session,
+        settings=_settings(tmp_path),
+    )
+    try:
+        assert _git(restored.workspace.path, "rev-parse", "HEAD") == source
+        assert (restored.workspace.path / "tracked.txt").read_text(encoding="utf-8") == (
+            "committed\n"
+        )
+    finally:
+        restored.workspace.cleanup()
+
+
+def test_local_only_replay_rejects_corrupt_bundle(tmp_path) -> None:
+    repo, base, source = _repository(tmp_path)
+    context = _capture(
+        repo,
+        base,
+        source,
+        overlay=False,
+        portable_objects=True,
+    )
+    session = _session(tmp_path, context)
+    source_bundle = repo.parent / "capture-session" / "replay-objects.bundle"
+    destination_bundle = session / "replay-objects.bundle"
+    shutil.copy2(source_bundle, destination_bundle)
+    destination_bundle.write_bytes(destination_bundle.read_bytes() + b"corrupt")
+
+    with pytest.raises(ReplayError, match="size mismatch"):
+        restore_replay_session(
+            session,
+            settings=_settings(tmp_path),
+        )
+
+
+def test_capture_and_restore_stream_bundle_above_former_size_limit(tmp_path, monkeypatch) -> None:
+    repo, base, source = _repository(tmp_path)
+    bundle_size = 256 * 1024 * 1024 + 1
+    run_git = replay_module.run_git
+    expected_hash = hashlib.sha256()
+    chunk = bytes(1024 * 1024)
+    for _ in range(256):
+        expected_hash.update(chunk)
+    expected_hash.update(b"\0")
+
+    def create_large_bundle(args, cwd, **kwargs):
+        if args[:2] == ["bundle", "create"]:
+            assert kwargs["timeout"] is None
+            with Path(args[2]).open("wb") as stream:
+                stream.truncate(bundle_size)
+            return None
+        return run_git(args, cwd, **kwargs)
+
+    def reject_whole_file_read(_path):
+        pytest.fail("replay bundles must not be loaded wholly into memory")
+
+    monkeypatch.setattr(replay_module, "run_git", create_large_bundle)
+    monkeypatch.setattr(Path, "read_bytes", reject_whole_file_read)
+    progress = []
+    context = _capture(
+        repo, base, source, overlay=False, portable_objects=True, progress=progress.append
+    )
+    assert progress == [
+        "[1/3] Packing Git history (large repos may take minutes)",
+        "[2/3] Verifying replay bundle (256.0 MiB)",
+        "[3/3] Replay bundle ready (256.0 MiB)",
+    ]
+    assert context.object_bundle is not None
+    assert context.object_bundle.size == bundle_size
+    assert context.object_bundle.sha256 == expected_hash.hexdigest()
+    session = _session(tmp_path, context)
+    imported = []
+
+    def build_bundle(**kwargs):
+        imported.append(kwargs["bundle_path"])
+        return type("Workspace", (), {"path": repo, "cleanup": lambda self: None})()
+
+    monkeypatch.setattr(replay_module, "build_bundle_workspace", build_bundle)
+    progress.clear()
+    restored = restore_replay_session(
+        session, settings=_settings(tmp_path), progress=progress.append
+    )
+    assert progress == [
+        "[1/3] Verifying saved replay bundle (256.0 MiB)",
+        "[2/3] Restoring workspace from replay bundle",
+        "[3/3] Replay workspace ready",
+    ]
+    assert imported == [session / "replay-objects.bundle"]
+    assert restored.session.context.object_bundle == context.object_bundle
+    restored.workspace.cleanup()
+
+
+def test_portable_bundle_preserves_reachable_history_and_unchanged_files(tmp_path) -> None:
+    repo, base, source = _repository(tmp_path)
+    _git(repo, "checkout", "main")
+    (repo / "unchanged.txt").write_text("context outside the diff\n", encoding="utf-8")
+    _git(repo, "add", "unchanged.txt")
+    _git(repo, "commit", "-m", "target context")
+    target = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "feature")
+    context = _capture(repo, base, source, overlay=False, portable_objects=True, target_sha=target)
+    session = _session(tmp_path, context)
+    restored = restore_replay_session(session, settings=_settings(tmp_path))
+    try:
+        assert _git(restored.workspace.path, "rev-parse", "HEAD") == source
+        assert _git(restored.workspace.path, "rev-parse", "HEAD^") == base
+        assert _git(restored.workspace.path, "show", f"{base}:tracked.txt") == "base"
+        assert _git(restored.workspace.path, "show", f"{target}:unchanged.txt") == (
+            "context outside the diff"
+        )
+        assert _git(restored.workspace.path, "diff", base, source) == (
+            _git(repo, "diff", base, source)
+        )
+    finally:
+        restored.workspace.cleanup()
+
+
+def test_replay_rejects_same_size_bundle_tampering_before_import(tmp_path, monkeypatch) -> None:
+    repo, base, source = _repository(tmp_path)
+    context = _capture(repo, base, source, overlay=False, portable_objects=True)
+    session = _session(tmp_path, context)
+    bundle_path = session / "replay-objects.bundle"
+    with bundle_path.open("r+b") as stream:
+        stream.seek(-1, os.SEEK_END)
+        original = stream.read(1)
+        stream.seek(-1, os.SEEK_END)
+        stream.write(bytes([original[0] ^ 1]))
+
+    def reject_import(**_kwargs):
+        pytest.fail("corrupt bundles must be rejected before workspace acquisition")
+
+    monkeypatch.setattr(replay_module, "build_bundle_workspace", reject_import)
+    monkeypatch.setattr(replay_module, "build_review_workspace", reject_import)
+    with pytest.raises(ReplayError, match="sha256 mismatch"):
+        restore_replay_session(session, settings=_settings(tmp_path))
+
+
+def test_capture_cleans_bundle_and_refs_when_fingerprinting_fails(tmp_path, monkeypatch) -> None:
+    repo, base, source = _repository(tmp_path)
+
+    def fail_hash(_path):
+        raise OSError("cannot read bundle")
+
+    monkeypatch.setattr(replay_module, "_bundle_sha256", fail_hash)
+    with pytest.raises(OSError, match="cannot read bundle"):
+        _capture(repo, base, source, overlay=False, portable_objects=True)
+
+    assert not (repo.parent / "capture-session" / "replay-objects.bundle").exists()
+    assert _git(repo, "for-each-ref", "refs/roundtable/replay/") == ""
+
+
+def test_capture_cleans_partial_bundle_and_own_refs_on_interruption(tmp_path, monkeypatch) -> None:
+    repo, base, source = _repository(tmp_path)
+    existing_ref = "refs/roundtable/replay/another-session/0"
+    _git(repo, "update-ref", existing_ref, base)
+    run_git = replay_module.run_git
+
+    def interrupt_bundle(args, cwd, **kwargs):
+        if args[:2] == ["bundle", "create"]:
+            Path(args[2]).write_bytes(b"partial bundle")
+            raise KeyboardInterrupt
+        return run_git(args, cwd, **kwargs)
+
+    monkeypatch.setattr(replay_module, "run_git", interrupt_bundle)
+    with pytest.raises(KeyboardInterrupt):
+        _capture(repo, base, source, overlay=False, portable_objects=True)
+    assert not (repo.parent / "capture-session" / "replay-objects.bundle").exists()
+    assert _git(repo, "for-each-ref", "--format=%(refname)", "refs/roundtable/replay/") == (
+        existing_ref
+    )
+    assert _git(repo, "rev-parse", existing_ref) == base

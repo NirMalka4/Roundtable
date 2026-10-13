@@ -79,7 +79,11 @@ def map_result_fields(
             if name == SUBMISSION_TOOL_NAME:
                 continue
             result.tools_used.append(name)
-            call: dict[str, Any] = {"name": name, "args": getattr(request, "arguments", None)}
+            call: dict[str, Any] = {
+                "callRef": f"call-{len(result.tool_calls) + 1:03d}",
+                "name": name,
+                "args": getattr(request, "arguments", None),
+            }
             tool_call_id = getattr(request, "tool_call_id", None)
             if isinstance(tool_call_id, str):
                 for key, value in observability.get(tool_call_id, {}).items():

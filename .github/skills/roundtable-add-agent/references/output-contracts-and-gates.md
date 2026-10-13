@@ -2,8 +2,8 @@
 
 Read this before creating or changing any LLM node. Validated against
 `roundtable/engine/agent_runner/output_hint.py`, `roundtable/validation/coherence.py`,
-`roundtable/validation/pipeline.py`, and the shipped schemas/gates on 2026-08-10. Re-check with
-focused validation tests and `roundtable doctor --config <bundle>`.
+`roundtable/validation/pipeline.py`, and the shipped schemas/gates on 2026-10-11. Re-check with
+focused validation tests and `roundtable doctor --static --config <bundle>`.
 
 ## Decide whether the LLM needs a schema
 
@@ -22,6 +22,22 @@ definitions, and the canonical example from the schema. `examples[0]` is also th
 happy path, so it must validate structurally and pass every context-free error gate. A
 schema-less LLM receives no submission tool, parsing, output validation, or validation retry; its
 first successful backend response is forwarded unchanged.
+
+## Preserve evidence through the whole graph
+
+A structurally valid finding is still unusable when its proof cannot be inspected downstream.
+
+1. Trace each evidence field through the reviewer, consolidator, Judge, projector, report, and
+   retention projection. Preserve the provenance needed by the final decision.
+2. When a finding claims execution-backed evidence, bind the command/tool call and observed result
+   to that finding. Agent-level evidence that could support any finding is not sufficient.
+3. Preserve governing evidence that is not a repository line—such as documentation, history,
+   work-item, wiki, or dependency evidence—through adjudication rather than reducing it to a
+   fictional file anchor.
+4. Test context-dependent gates with realistic `GateRequest.context` and grounding data. A schema
+   example can prove only context-free invariants.
+5. Apply retention policy deliberately: persist the inspectable projection while identifying
+   redaction and truncation.
 
 ## Introduce or change a schema
 
@@ -75,4 +91,7 @@ first successful backend response is forwarded unchanged.
 - Each gate has a distinct deterministic defect and reachable `requires` paths.
 - Positive, negative, and boundary behavior has executed.
 - Prompt body does not duplicate schema fields or examples.
-- `roundtable doctor --config <bundle>` and `python scripts/gates.py` pass.
+- `roundtable doctor --static --config <bundle>` and `python scripts/gates.py` pass.
+- Context-dependent gates and evidence provenance have focused tests.
+- Runtime failure and accepted degradation behavior are explicit; timeouts do not receive a hidden
+  fresh retry.

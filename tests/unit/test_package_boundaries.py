@@ -106,7 +106,9 @@ def test_agent_facing_documentation_is_minimal() -> None:
         "roundtable-add-config",
         "roundtable-adoption",
         "roundtable-agent-forge",
-        "roundtable-evaluation-pr",
         "roundtable-manage-mcp",
+    ]
+    assert sorted(path.name for path in (root / "plugins" / "roundtable" / "skills").iterdir()) == [
+        "roundtable-evaluation-pr",
         "roundtable-review",
     ]

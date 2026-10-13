@@ -2,8 +2,8 @@
 
 A release bumps ``roundtable/_version.py`` and promotes the ``[Unreleased]``
 section of ``CHANGELOG.md`` to a matching ``## [vX.Y.Z]`` heading in the *same*
-PR. This script proves the two agree, so a release cannot omit its changelog
-entry (or vice-versa).
+PR. This script proves the two agree, so a release cannot be prepared without its
+matching changelog entry (or vice-versa).
 
 It reads the **authored** version string straight out of ``_version.py`` with a
 regex (no import). In a source/editable tree the imported runtime value carries a
@@ -20,8 +20,9 @@ This script decides that for itself. Because the check above pins
 ``_version.py`` to the top heading, a branch is a pending release exactly when
 its authored version is **ahead of trunk's** — a local, offline question that
 needs no feed. So the everyday pre-flight catches unpromoted notes at author
-time. ``--require-empty-unreleased`` forces the same strictness when a caller
-already knows it is preparing a release.
+time, instead of leaving them to fail after the merge to ``main``.
+``--require-empty-unreleased`` forces the same strictness for a release
+preparation workflow.
 
 Usage:  python scripts/check_release_version.py [--require-empty-unreleased]
 Exit 0 when they match, 1 on drift (with an actionable message).

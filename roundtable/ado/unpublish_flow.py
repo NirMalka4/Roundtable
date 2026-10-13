@@ -8,9 +8,9 @@ PR. It is intentionally the simpler dual:
 * **Watermark-scoped, forge-proof targeting.** Each published comment embeds a
   ``<!-- Roundtable:<finding_id>:H=<hash> -->`` watermark (a legacy
   ``InspectorX-CLI:`` tag from a pre-rebrand release is still recognized).
-  Unpublish recomputes this session's finding hashes and matches summaries by
-  session identity. Identity matching retracts legacy duplicate summaries whose
-  content changed across publication views without touching another session.
+  Scoped runs recompute adapter publication hashes and require the saved
+  snapshot/scope/run envelope. Legacy semantic hashes additionally require
+  demonstrable session ownership; ambiguous shared hashes are refused.
 * **Delete only *our* comment.** A match resolves to the *specific* comment id that
   holds the watermark; the DELETE targets that comment alone, leaving any human
   replies (and the thread shell) intact.
@@ -32,14 +32,20 @@ from pathlib import Path
 
 from roundtable.delivery import PublishableResult
 from roundtable.inputs import PrReference
-from roundtable.review import OverlayKey as K
 from roundtable.settings import relative_artifact_path
+from roundtable.types import REVIEW_SCOPE_KEY
 
-from .anchor import RelatednessStatus
-from .pr_iterations import IterationRef, fetch_pr_iterations, fetch_pr_source_ref
+from .comment_format import summary_stable_hash
+from .pr_iterations import IterationRef
 from .pr_labels import PrLabelClient
 from .pr_threads import PostResult, PrThreadPoster, summary_matches_session
-from .publish_flow import assess_relatedness_for_pr, resolve_publish_pr
+from .publication_ownership import (
+    PublicationOwnership,
+    has_publication_envelope,
+    legacy_session_owned,
+    publication_envelope,
+)
+from .publish_flow import resolve_publish_pr
 
 _SUMMARY_ID = "__summary__"
 
@@ -74,6 +80,7 @@ class UnpublishReport:
     labels_removed: int = 0
     summary_result: PostResult | None = None
     metadata_retained: bool = False
+    ownership_refused: int = 0
 
     @property
     def removed(self) -> int:
@@ -90,7 +97,7 @@ class UnpublishReport:
             self.summary_result is not None
             and self.summary_result.status in {"failed", "ambiguous"}
         )
-        return delete_failures + summary_failure
+        return delete_failures + summary_failure + self.ownership_refused
 
     @property
     def ok(self) -> bool:
@@ -101,13 +108,10 @@ class UnpublishReport:
 def _target_hashes(result: PublishableResult) -> dict[str, str]:
     """The ``{watermark_hash: label}`` set this session would have published.
 
-    Every finding contributes its ``stable_hash`` regardless of severity, and
-    the executive summary contributes ``summary_stable_hash(session_id,
-    all_findings)`` — mirroring ``run_publish``, whose summary now spans the full
-    result. Publish only *inlines* the medium+ view, so the non-inlined low/info
-    finding hashes are a harmless superset here (they simply match no PR comment
-    and are reported ``absent``). This removes the old ``--min-severity`` coupling
-    that made unpublish targeting depend on a flag the user had to remember.
+    Every finding contributes its semantic hash regardless of severity.
+    Summaries are matched separately by session ownership, and scoped runs map
+    these hashes into adapter publication identities. No severity-floor flag
+    is needed to retract a run.
     """
     return {finding.stable_hash: finding.id for finding in result.all_findings}
 
@@ -117,11 +121,28 @@ def _matching_comments(
     targets: dict[str, str],
     watermarked: list[tuple[int, int, str, str, str]],
     session_references: tuple[str, ...],
-) -> list[UnpublishResult]:
+    ownership: PublicationOwnership | None = None,
+) -> tuple[list[UnpublishResult], int]:
     """Match this session's exact finding hashes and summary identity."""
     matches: list[UnpublishResult] = []
+    refused = 0
+    legacy_targets = _target_hashes(result)
     for thread_id, comment_id, identity, stable_hash, content in watermarked:
-        label = targets.get(stable_hash)
+        if has_publication_envelope(content):
+            if ownership is None or publication_envelope(content) != ownership.to_dict():
+                continue
+            label = targets.get(stable_hash)
+            if identity == f"__summary__:{ownership.run_id}":
+                label = _SUMMARY_ID
+            if label is not None:
+                matches.append(UnpublishResult(label, thread_id, comment_id, "matched"))
+            continue
+        # A legacy semantic hash was shared by runs. Hash equality alone never
+        # establishes which run authored a comment.
+        label = legacy_targets.get(stable_hash)
+        if label is not None and not legacy_session_owned(content, session_references):
+            refused += 1
+            continue
         if label is None and any(
             summary_matches_session(identity, content, reference)
             for reference in session_references
@@ -129,7 +150,7 @@ def _matching_comments(
             label = _SUMMARY_ID
         if label is not None:
             matches.append(UnpublishResult(label, thread_id, comment_id, "matched"))
-    return matches
+    return matches, refused
 
 
 def _session_references(
@@ -195,35 +216,43 @@ def run_unpublish(
     """Execute the unpublish pipeline: delete this session's watermarked comments."""
     pr = resolve_publish_pr(subject, options.pr_override, remote_url=remote_url)
     targets = _target_hashes(result)
+    ownership = None
+    if REVIEW_SCOPE_KEY in (subject or {}):
+        ownership = PublicationOwnership.from_subject(pr, subject or {}, Path(session_dir).name)
+        targets = {
+            ownership.publication_hash(finding.stable_hash): finding.id
+            for finding in result.all_findings
+        }
+        targets[
+            ownership.publication_hash(summary_stable_hash(ownership.run_id, result.all_findings))
+        ] = _SUMMARY_ID
 
-    # Symmetric with publish: never touch a PR the session is *proven*
-    # unrelated to — even though the watermark scope makes a wrong-PR delete a
-    # harmless no-op, blocking gives a clear error instead of a silent "matched 0".
-    relatedness = assess_relatedness_for_pr(
-        pr,
-        (subject or {}).get(K.SUBJECT_SOURCE_SHA),
-        (subject or {}).get(K.SUBJECT_SOURCE_BRANCH),
-        iteration_fetcher or fetch_pr_iterations,
-        pr_source_ref_fetcher or fetch_pr_source_ref,
-    )
-    if relatedness.status is RelatednessStatus.UNRELATED and not options.dry_run:
-        raise ValueError(relatedness.reason)
+    # Retraction concerns historical ownership, never the current PR snapshot.
+    # The legacy fetcher keywords remain accepted for caller compatibility only.
 
     poster = (poster_factory or _default_poster)(pr)
     watermarked = poster.find_watermarked_comment_details()
     session_references = _session_references(result, session_dir, artifacts_root)
-    matches = _matching_comments(result, targets, watermarked, session_references)
-    report = UnpublishReport(targets=len(targets) + 1, matched=len(matches))
-    report.relatedness_status = relatedness.status.value
-    if relatedness.status is not RelatednessStatus.RELATED_ANCHORED and relatedness.reason:
-        report.warnings.append(relatedness.reason)
+    matches, refused = _matching_comments(
+        result, targets, watermarked, session_references, ownership
+    )
+    report = UnpublishReport(
+        targets=len(targets) + int(ownership is None),
+        matched=len(matches),
+        ownership_refused=refused,
+    )
+    if refused:
+        report.warnings.append(
+            f"Refused {refused} ambiguous legacy shared-hash comment(s): "
+            "no demonstrable saved-session ownership."
+        )
     if options.dry_run:
         out = Path(options.out_path) if options.out_path else Path(session_dir) / "unpublish.json"
         _write_dry_run(
             matches,
-            len(targets) + 1,
-            relatedness.status.value,
-            relatedness.reason,
+            report.targets,
+            None,
+            report.warnings[0] if report.warnings else None,
             False,
             out,
         )

@@ -28,6 +28,25 @@ def _stub_cmd_review(monkeypatch, tmp_path: Path) -> dict:
     monkeypatch.setattr(cli, "detect_repos", lambda _p: [repo])
     monkeypatch.setattr(
         cli,
+        "_resolve_review_target",
+        lambda args, artifacts: cli._ReviewTarget(
+            SimpleNamespace(
+                path=Path(args.repo),
+                mode="managed-snapshot",
+                source_sha="a" * 40,
+                base_sha="b" * 40,
+                cleanup=lambda: None,
+            ),
+            repo,
+            None,
+            None,
+            "feat",
+            artifacts / "R",
+            "test-session",
+        ),
+    )
+    monkeypatch.setattr(
+        cli,
         "_build_review_context",
         lambda *a, **k: (
             "CONTEXT",

@@ -30,6 +30,7 @@ class IterationRef:
 
     ordinal: int
     source_commit_sha: str
+    target_commit_sha: str | None = None
 
 
 class _IterationTransport(Protocol):
@@ -83,8 +84,15 @@ def parse_iterations(body: str) -> list[IterationRef]:
     for entry in json.loads(body).get("value") or []:
         ordinal = entry.get("id")
         sha = (entry.get("sourceRefCommit") or {}).get("commitId") or ""
-        if isinstance(ordinal, int) and sha:
-            refs.append(IterationRef(ordinal=ordinal, source_commit_sha=sha))
+        if type(ordinal) is int and ordinal > 0 and isinstance(sha, str) and sha:
+            target = (entry.get("targetRefCommit") or {}).get("commitId")
+            refs.append(
+                IterationRef(
+                    ordinal=ordinal,
+                    source_commit_sha=sha,
+                    target_commit_sha=target if isinstance(target, str) and target else None,
+                )
+            )
     return refs
 
 

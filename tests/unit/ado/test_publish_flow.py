@@ -15,9 +15,11 @@ from pathlib import Path
 
 import pytest
 
-from roundtable.ado.comment_format import publication_footer
+from roundtable.ado import pr_labels, publish_flow
+from roundtable.ado.comment_format import publication_footer, summary_stable_hash
 from roundtable.ado.pr_iterations import IterationRef
-from roundtable.ado.pr_threads import PostResult, PreparedComment
+from roundtable.ado.pr_threads import PostResult, PreparedComment, parse_watermark_hashes
+from roundtable.ado.publication_ownership import PublicationOwnership, publication_envelope
 from roundtable.ado.publish import PublishableFinding
 from roundtable.ado.publish_flow import (
     PublishOptions,
@@ -30,10 +32,23 @@ from roundtable.ado.sink import _recorded_artifacts_root
 from roundtable.bundle import resolve_bundle
 from roundtable.delivery.publishable import PublishableResult
 from roundtable.graph import DomainValues, get_configuration
+from roundtable.inputs import PrMetadata
 from roundtable.inputs.pr_reference import PrReference
 from roundtable.review.trace_overlay import OverlayKey as K
+from roundtable.types import ReviewScope
 
 CONFIGURATION = get_configuration(resolve_bundle("inspectorx"))
+SOURCE, TARGET = "a" * 40, "b" * 40
+
+
+@pytest.fixture(autouse=True)
+def _current_snapshot(monkeypatch):
+    monkeypatch.setattr(
+        publish_flow,
+        "fetch_pr_metadata",
+        lambda pr: PrMetadata("PR", "feature", "main", SOURCE, TARGET),
+    )
+    monkeypatch.setattr(pr_labels, "_default_client", lambda pr: _FakeLabelClient())
 
 
 def run_publish(result, subject, diff_stat, options, **kwargs):
@@ -42,9 +57,11 @@ def run_publish(result, subject, diff_stat, options, **kwargs):
     return _run_publish(result, subject, diff_stat, options, CONFIGURATION, **kwargs)
 
 
-def _iters(sha="sha_reviewed", ordinal=3):
+def _iters(sha=SOURCE, ordinal=3):
     """A fake iteration_fetcher whose iteration list matches the reviewed SHA."""
-    return lambda pr: [IterationRef(ordinal=ordinal, source_commit_sha=sha)]
+    return lambda pr: [
+        IterationRef(ordinal=ordinal, source_commit_sha=sha, target_commit_sha=TARGET)
+    ]
 
 
 def _changes(mapping=None):
@@ -99,7 +116,9 @@ def _subject(**kw) -> dict:
         K.SUBJECT_REPO: "r",
         K.SUBJECT_REMOTE_URL: "https://dev.azure.com/o/p/_git/r",
         K.SUBJECT_PR_ID: 42,
-        K.SUBJECT_SOURCE_SHA: "sha_reviewed",
+        K.SUBJECT_SOURCE_SHA: SOURCE,
+        K.SUBJECT_BASE_SHA: TARGET,
+        "reviewScope": ReviewScope("full", TARGET, "three-dot", TARGET).to_dict(),
     }
     subj.update(kw)
     return subj
@@ -219,8 +238,13 @@ def test_live_posts_inline_then_closed_summary():
     assert poster.published[1][0].finding_id == "__summary__"
     assert poster.published[1][0].status == 4
     raw_markdown = poster.published[1][0].content
-    assert "<!-- Roundtable:__summary__:x:H=" in raw_markdown
-    assert "sess_1" not in raw_markdown
+    owner = PublicationOwnership.from_subject(
+        PrReference(org="o", project="p", repo_name="r", pr_id=42), _subject(), "x"
+    )
+    assert publication_envelope(raw_markdown) == owner.to_dict()
+    assert parse_watermark_hashes(raw_markdown) == {
+        owner.publication_hash(summary_stable_hash(owner.run_id, plan.all_findings))
+    }
 
 
 def test_buddies_api_calls_produce_summary_then_descending_severity_in_ui(tmp_path):
@@ -585,7 +609,7 @@ def test_unresolvable_iteration_downgrades_all_inline_to_general():
     )
     assert report.inline == 0 and report.general == 1
     assert report.relatedness_status == "unconfirmable"
-    assert any("source branch could not be compared" in w for w in report.anchor_warnings)
+    assert len(report.anchor_warnings) == 1
     assert poster.published[0][0].iteration is None
     assert poster.published[0][0].file_path is None  # posted as general
 
@@ -605,27 +629,30 @@ def test_rolled_off_same_branch_downgrades_without_block():
         iteration_fetcher=lambda pr: [IterationRef(ordinal=1, source_commit_sha="other")],
         pr_source_ref_fetcher=_source_ref("refs/heads/user/x/feature"),
     )
-    assert report.relatedness_status == "related_rolled_off"
+    assert report.relatedness_status == "unconfirmable"
     assert report.inline == 0 and report.general == 1
-    assert any("rolled off" in w for w in report.anchor_warnings)
+    assert len(report.anchor_warnings) == 1
+    assert poster.published[0][0].iteration is None
+    assert poster.published[0][0].file_path is None
 
 
-def test_confirmed_unrelated_blocks_publish():
-    # Reviewed SHA absent AND the source branches differ ⇒ proven wrong PR ⇒ block.
+def test_current_snapshot_identity_not_branch_heuristic_controls_publication():
+    # Current target/source metadata proves the snapshot even if iteration history
+    # is unavailable. Branch heuristics cannot fabricate an inline coordinate.
     plan = _plan([_finding()])
     poster = FakePoster()
-    with pytest.raises(ValueError, match="do not relate to this PR"):
-        run_publish(
-            plan,
-            _subject(**{K.SUBJECT_SOURCE_BRANCH: "user/x/feature"}),
-            _diff_stat(),
-            PublishOptions(),
-            session_dir="/x",
-            poster_factory=lambda pr: poster,
-            iteration_fetcher=lambda pr: [IterationRef(ordinal=1, source_commit_sha="other")],
-            pr_source_ref_fetcher=_source_ref("refs/heads/user/y/other-work"),
-        )
-    assert poster.published == []  # nothing posted
+    report = run_publish(
+        plan,
+        _subject(**{K.SUBJECT_SOURCE_BRANCH: "user/x/feature"}),
+        _diff_stat(),
+        PublishOptions(),
+        session_dir="/x",
+        poster_factory=lambda pr: poster,
+        iteration_fetcher=lambda pr: [IterationRef(ordinal=1, source_commit_sha="other")],
+        pr_source_ref_fetcher=lambda pr: pytest.fail("PR provenance does not use branch heuristic"),
+    )
+    assert report.ok and report.inline == 0 and report.general == 1
+    assert poster.published[0][0].file_path is None
 
 
 def test_confirmed_unrelated_dry_run_surfaces_without_block(tmp_path):
@@ -640,10 +667,13 @@ def test_confirmed_unrelated_dry_run_surfaces_without_block(tmp_path):
         iteration_fetcher=lambda pr: [IterationRef(ordinal=1, source_commit_sha="other")],
         pr_source_ref_fetcher=_source_ref("refs/heads/user/y/other-work"),
     )
-    assert report.relatedness_status == "unrelated"
+    assert report.relatedness_status == "unconfirmable"
     payload = json.loads((tmp_path / "threads.json").read_text(encoding="utf-8"))
-    assert payload["relatedness"]["status"] == "unrelated"
-    assert "do not relate to this PR" in payload["relatedness"]["reason"]
+    assert payload["relatedness"]["status"] == "unconfirmable"
+    assert payload["anchorWarnings"] == report.anchor_warnings
+    assert payload["threads"][0]["kind"] == "general"
+    assert payload["threads"][0]["iteration"] is None
+    assert payload["threads"][0]["filePath"] is None
 
 
 def test_anchored_path_skips_pr_source_ref_fetch():
@@ -669,7 +699,7 @@ def test_anchored_path_skips_pr_source_ref_fetch():
     assert called["n"] == 0
 
 
-def test_pre_provenance_session_skips_fetch_and_downgrades():
+def test_pre_provenance_session_requires_new_review_before_fetch():
     plan = _plan([_finding()])
     poster = FakePoster()
     called = {"n": 0}
@@ -678,18 +708,18 @@ def test_pre_provenance_session_skips_fetch_and_downgrades():
         called["n"] += 1
         return []
 
-    report = run_publish(
-        plan,
-        _subject(**{K.SUBJECT_SOURCE_SHA: None}),
-        _diff_stat(),
-        PublishOptions(),
-        session_dir="/x",
-        poster_factory=lambda pr: poster,
-        iteration_fetcher=fetcher,
-    )
+    with pytest.raises(ValueError):
+        run_publish(
+            plan,
+            _subject(**{K.SUBJECT_SOURCE_SHA: None}),
+            _diff_stat(),
+            PublishOptions(),
+            session_dir="/x",
+            poster_factory=lambda pr: poster,
+            iteration_fetcher=fetcher,
+        )
     assert called["n"] == 0  # no reviewed SHA ⇒ no network
-    assert report.general == 1
-    assert any("no reviewed commit" in w for w in report.anchor_warnings)
+    assert poster.published == []
 
 
 def test_iteration_fetch_failure_is_best_effort_downgrade():
@@ -735,12 +765,17 @@ def test_pr_override_mismatch_refused():
         )
 
 
-def test_pr_override_same_repo_accepted():
-    pr = resolve_publish_pr(
-        _subject(),
-        "https://dev.azure.com/o/p/_git/r/pullrequest/9",
-    )
-    assert isinstance(pr, PrReference) and pr.pr_id == 9
+def test_pr_override_same_repo_different_pr_refused():
+    with pytest.raises(ValueError):
+        resolve_publish_pr(
+            _subject(),
+            "https://dev.azure.com/o/p/_git/r/pullrequest/9",
+        )
+
+
+def test_pr_override_same_pr_accepted():
+    pr = resolve_publish_pr(_subject(), "https://dev.azure.com/o/p/_git/r/pullrequest/42")
+    assert isinstance(pr, PrReference) and pr.pr_id == 42
 
 
 def test_no_provenance_and_no_override_raises():

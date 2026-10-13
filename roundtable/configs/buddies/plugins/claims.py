@@ -47,33 +47,74 @@ _ROLE_GLOSS = {
     "contradiction": "what weighs against it",
     "verification": "checked independently",
 }
+_SOURCE_LABELS = {
+    "pull_request": "Pull request",
+    "history": "History",
+    "work_item": "Work item",
+    "wiki": "Wiki",
+    "dependency_graph": "Dependency",
+    "external_documentation": "Documentation",
+}
 
 
 @dataclass(frozen=True)
 class ClaimEvidence:
     """One cited observation: where to look, what is true there, and why it counts."""
 
-    file: str
+    reference: str
     observation: str
+    source: str = "repository"
     role: str = ""
     start_line: int | None = None
     end_line: int | None = None
+    execution_ref: str = ""
+    operation: str = ""
+    tool: str = ""
+    status: str = ""
+    exit_code: int | None = None
+
+    @property
+    def file(self) -> str:
+        """Legacy repository path accessor used only by line-anchoring code."""
+        return self.reference if self.source == "repository" else ""
+
+    @property
+    def is_repository(self) -> bool:
+        return self.source == "repository"
 
     @property
     def location(self) -> str:
         """``path:line`` or ``path:start-end``; the bare path for a file-level fact."""
-        return render_location(self.file, self.start_line, self.end_line)
+        if self.is_repository:
+            return render_location(self.reference, self.start_line, self.end_line)
+        if self.source == "execution":
+            return f"execution {self.execution_ref or self.reference}"
+        label = _SOURCE_LABELS.get(self.source, self.source.replace("_", " ").title())
+        return f"{label}: {self.reference}"
 
     @property
     def rendered(self) -> str:
         """The one line a reader sees, identical on the thread and in the report."""
-        return render_grounded_observation(
-            self.file,
-            self.observation,
-            self.start_line,
-            self.end_line,
-            _ROLE_GLOSS.get(self.role),
-        )
+        qualifier = _ROLE_GLOSS.get(self.role)
+        if self.is_repository:
+            return render_grounded_observation(
+                self.reference,
+                self.observation,
+                self.start_line,
+                self.end_line,
+                qualifier,
+            )
+        qualification = f" ({qualifier})" if qualifier else ""
+        if self.source == "execution":
+            details = [self.operation, self.reference, self.tool]
+            if self.exit_code is not None:
+                details.append(f"exit {self.exit_code}")
+            summary = " · ".join(detail for detail in details if detail)
+            return (
+                f"`execution {self.execution_ref}`{qualification}"
+                f"{f' — {summary}' if summary else ''} — {self.observation}"
+            )
+        return f"`{self.location}`{qualification} — {self.observation}"
 
 
 def render_location(file: str, start_line: int | None, end_line: int | None) -> str:
@@ -242,17 +283,25 @@ def evidence_items(raw: Any) -> tuple[ClaimEvidence, ...]:
     for entry in raw:
         if not isinstance(entry, Mapping):
             continue
-        file_path = str(entry.get("file") or "").strip()
+        legacy_file = str(entry.get("file") or "").strip()
+        source = str(entry.get("source") or ("repository" if legacy_file else "")).strip()
+        reference = str(entry.get("reference") or legacy_file).strip()
         observation = str(entry.get("observation") or "").strip()
-        if not file_path or not observation:
+        if not source or not reference or not observation:
             continue
         items.append(
             ClaimEvidence(
-                file=file_path,
+                reference=reference,
                 observation=observation,
+                source=source,
                 role=str(entry.get("role") or "").strip(),
                 start_line=_line(entry.get("start_line")),
                 end_line=_line(entry.get("end_line")),
+                execution_ref=str(entry.get("execution_ref") or "").strip(),
+                operation=str(entry.get("operation") or "").strip(),
+                tool=str(entry.get("tool") or "").strip(),
+                status=str(entry.get("status") or "").strip(),
+                exit_code=_integer(entry.get("exit_code")),
             )
         )
     return tuple(items)
@@ -261,6 +310,10 @@ def evidence_items(raw: Any) -> tuple[ClaimEvidence, ...]:
 def _line(value: Any) -> int | None:
     """A cited line number, or nothing. ``bool`` is an ``int`` and is not a line."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _integer(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def build_contexts(

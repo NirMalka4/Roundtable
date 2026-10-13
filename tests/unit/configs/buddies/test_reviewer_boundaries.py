@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 
 import pytest
+import yaml
 
 from roundtable.bundle import resolve_bundle
 from roundtable.graph import get_configuration
@@ -145,12 +146,6 @@ def test_redgreen_keeps_a_failure_mechanism_as_a_hypothesis() -> None:
     ("agent", "schema", "body_must_omit", "schema_must_keep"),
     [
         (
-            "redgreen",
-            "redgreen",
-            ("attempt-wide", "engine rejects an unbacked"),
-            "Telemetry is attempt-wide, not finding-specific",
-        ),
-        (
             "countercase",
             "countercase",
             ("evidence: measured",),
@@ -165,6 +160,19 @@ def test_output_contract_mechanics_live_only_in_the_schema(
 
     assert not [phrase for phrase in body_must_omit if phrase in body]
     assert schema_must_keep in _schema(schema)
+
+
+def test_redgreen_execution_binding_is_structural() -> None:
+    root = resolve_bundle("buddies")
+    schema = yaml.safe_load((root / "schemas" / "redgreen.schema.yaml").read_text(encoding="utf-8"))
+    finding = schema["properties"]["findings"]["items"]
+    assert "evidence_sources" in finding["required"]
+
+    source = finding["properties"]["evidence_sources"]["items"]
+    execution_branch = source["allOf"][0]
+    assert execution_branch["if"]["properties"]["kind"]["const"] == "execution"
+    assert execution_branch["then"]["properties"]["basis"]["const"] == "executed"
+    assert execution_branch["then"]["required"] == ["operation"]
 
 
 def test_boundary_guards_fail_under_mutation() -> None:

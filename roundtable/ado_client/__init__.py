@@ -8,6 +8,7 @@ from .client import (
     encode_segment,
     ensure_allowed_ado_host,
     is_allowed_ado_host,
+    resolve_ado_git_authorization,
 )
 
 __all__ = [
@@ -18,4 +19,5 @@ __all__ = [
     "encode_segment",
     "ensure_allowed_ado_host",
     "is_allowed_ado_host",
+    "resolve_ado_git_authorization",
 ]

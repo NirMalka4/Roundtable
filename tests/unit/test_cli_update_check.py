@@ -33,13 +33,18 @@ def _fake_updater(*, editable=False, available=None, raises=None):
         current_install_is_editable=lambda: editable,
         list_remote_versions=list_remote_versions,
         is_outdated=real.is_outdated,
+        sanitize=real.sanitize,
+        diagnostic_failure=real.diagnostic_failure,
     )
 
 
 @pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
+def _clean_env(tmp_path, monkeypatch):
+    from roundtable import updater
+
     monkeypatch.delenv("ROUNDTABLE_NO_UPDATE_CHECK", raising=False)
     monkeypatch.setattr(cli, "__version__", "1.0.0")
+    monkeypatch.setattr(updater, "_update_state_dir", lambda: tmp_path / "state")
 
 
 def test_check_opt_out_env_is_clean(monkeypatch, capsys):
@@ -53,12 +58,6 @@ def test_check_editable_install_is_clean(capsys):
         EXIT_CLEAN
     )
     assert "editable/source install" in capsys.readouterr().out
-
-
-def test_check_discovery_error_is_fail_soft(capsys):
-    fake = _fake_updater(raises=UpdateError("401 Unauthorized"))
-    assert cli._check_for_update(fake, SOURCE) == EXIT_CLEAN
-    assert "could not check for updates" in capsys.readouterr().err
 
 
 def test_check_up_to_date_is_clean(capsys):
@@ -108,17 +107,6 @@ def test_update_requires_explicit_source(monkeypatch, capsys):
     assert "no source is configured" in capsys.readouterr().err
 
 
-def test_update_cli_source_overrides_persisted_source(monkeypatch, _stub_update_env, capsys):
-    updater = _stub_update_env
-    args = _update_args()
-    args.source = "https://cli.example/simple/"
-    args.list = True
-    monkeypatch.setattr(updater, "list_remote_versions", lambda source: ["2.0.2"])
-
-    assert cli._cmd_update(args) == EXIT_CLEAN
-    assert "https://cli.example/simple/" in capsys.readouterr().err
-
-
 def test_update_cli_source_rejects_local_path(monkeypatch, capsys):
     args = _update_args()
     args.source = "C:\\packages\\simple"
@@ -127,61 +115,18 @@ def test_update_cli_source_rejects_local_path(monkeypatch, capsys):
     assert "HTTP(S) PyPI simple-index URL" in capsys.readouterr().err
 
 
-def test_update_windows_launcher_detaches_not_plain_pip(monkeypatch, capsys, _stub_update_env):
-    updater = _stub_update_env
-    launched = {}
-    monkeypatch.setattr(updater, "launcher_pid", lambda: 4321)
-    monkeypatch.setattr(
-        updater,
-        "start_detached_update",
-        lambda plan, pid: (
-            launched.update(cmd=plan.command, pid=pid)
-            or updater.DetachedUpdate(
-                log_path=Path(r"C:\state\update.log"), status_path=Path(r"C:\state\status.json")
-            )
-        ),
-    )
-    monkeypatch.setattr(
-        updater,
-        "run_pip",
-        lambda cmd: pytest.fail("run_pip must not run on the launcher path"),
-    )
-
-    assert cli._cmd_update(_update_args()) == EXIT_CLEAN
-    assert launched["cmd"][-1] == "roundtable==2.0.2"
-    assert launched["pid"] == 4321
-    out = capsys.readouterr().out
-    assert "in the background" in out
-    assert "status.json" in out
-
-
-def test_update_non_launcher_uses_plain_pip(monkeypatch, _stub_update_env):
+def test_update_non_launcher_uses_the_same_deferred_lifecycle(monkeypatch, _stub_update_env):
     updater = _stub_update_env
     ran = {}
     monkeypatch.setattr(updater, "launcher_pid", lambda: None)
     monkeypatch.setattr(
         updater,
-        "start_detached_update",
-        lambda plan, pid: pytest.fail("must not detach off the launcher path"),
+        "schedule_update",
+        lambda plan, **kwargs: (
+            ran.setdefault("version", plan.version)
+            and updater.DetachedUpdate(Path("update.log"), Path("status.json"))
+        ),
     )
-    monkeypatch.setattr(updater, "run_pip", lambda cmd: (ran.setdefault("cmd", cmd), 0)[1])
 
     assert cli._cmd_update(_update_args()) == EXIT_CLEAN
-    assert ran["cmd"][-1] == "roundtable==2.0.2"
-
-
-def test_update_launcher_spawn_failure_reports_manual_fallback(
-    monkeypatch, capsys, _stub_update_env
-):
-    updater = _stub_update_env
-    monkeypatch.setattr(updater, "launcher_pid", lambda: 4321)
-
-    def boom(plan, pid):
-        raise OSError("cannot spawn")
-
-    monkeypatch.setattr(updater, "start_detached_update", boom)
-
-    assert cli._cmd_update(_update_args()) == EXIT_ERROR
-    err = capsys.readouterr().err
-    assert "could not launch the background updater" in err
-    assert "roundtable==2.0.2" in err  # manual command shown
+    assert ran["version"] == "2.0.2"

@@ -27,7 +27,7 @@ from roundtable.decision.verdict import EXIT_ABORTED, EXIT_CLEAN, EXIT_ERROR, EX
 # ── _chained_publish: guards + delegation ────────────────────────────────────
 def _review_args(**over) -> SimpleNamespace:
     base = {
-        "pr": "123",
+        "pr": "https://dev.azure.com/org/project/_git/repo/pullrequest/123",
         "dry_run": False,
         "simulate": False,
         "publish": True,
@@ -98,7 +98,7 @@ def _stub_review_to_publish(monkeypatch, tmp_path: Path, *, verdict_exit: int) -
     monkeypatch.setattr(cli, "detect_repos", lambda _p: [repo])
     workspace = SimpleNamespace(
         path=tmp_path,
-        mode="local-worktree",
+        mode="managed-snapshot",
         source_sha="s" * 40,
         base_sha="b" * 40,
         cleanup=lambda: None,
@@ -158,8 +158,8 @@ def _stub_review_to_publish(monkeypatch, tmp_path: Path, *, verdict_exit: int) -
 
 def _live_review_args(tmp_path: Path, **over) -> SimpleNamespace:
     base = {
-        "repo": str(tmp_path),
-        "pr": "123",
+        "repo": None,
+        "pr": "https://dev.azure.com/org/project/_git/repo/pullrequest/123",
         "base_branch": None,
         "artifacts_dir": str(tmp_path),
         "dry_run": False,

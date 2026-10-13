@@ -20,6 +20,8 @@ lazy inside each function so importing this plugin is cheap and cycle-free.
 
 from __future__ import annotations
 
+from typing import Any
+
 from roundtable.plugins import register_enricher, register_extractor
 
 
@@ -55,7 +57,7 @@ def _peer_findings_extractor(snapshot, entry):
     return findings_to_records(index)
 
 
-def _without_remediation(value):
+def _without_remediation(value: Any) -> Any:
     """Copy reviewer output while removing remedy content from Judge input."""
     if isinstance(value, dict):
         return {
@@ -64,6 +66,61 @@ def _without_remediation(value):
     if isinstance(value, list):
         return [_without_remediation(item) for item in value]
     return value
+
+
+def _accepted_tool_calls(outcome):
+    details = (
+        outcome.get("attempts_detail")
+        if isinstance(outcome, dict)
+        else getattr(outcome, "attempts_detail", None)
+    )
+    if not isinstance(details, list):
+        return []
+    for attempt in reversed(details):
+        state = (
+            attempt.get("outcome") if isinstance(attempt, dict) else getattr(attempt, "outcome", "")
+        )
+        if state != "submission_valid":
+            continue
+        calls = (
+            attempt.get("tool_calls")
+            if isinstance(attempt, dict)
+            else getattr(attempt, "tool_calls", None)
+        )
+        return calls if isinstance(calls, list) else []
+    return []
+
+
+def _attach_verified_execution(payload: dict[str, Any], outcome: Any) -> dict[str, Any]:
+    from .evidence import verified_execution
+
+    calls = _accepted_tool_calls(outcome)
+    findings = payload.get("findings") if isinstance(payload, dict) else None
+    if not isinstance(findings, list):
+        return payload
+    for finding in findings:
+        sources = finding.get("evidence_sources") if isinstance(finding, dict) else None
+        if not isinstance(sources, list):
+            continue
+        for source in sources:
+            if not isinstance(source, dict) or source.get("kind") != "execution":
+                continue
+            verified = verified_execution(source, calls)
+            if verified is not None:
+                source["verified_execution"] = verified
+    return payload
+
+
+def _evidence_summary(payload: dict[str, Any]) -> dict[str, dict[str, int]]:
+    counts: dict[str, int] = {}
+    findings = payload.get("findings")
+    for finding in findings if isinstance(findings, list) else ():
+        sources = finding.get("evidence_sources") if isinstance(finding, dict) else None
+        for source in sources if isinstance(sources, list) else ():
+            kind = source.get("kind") if isinstance(source, dict) else None
+            if isinstance(kind, str):
+                counts[kind] = counts.get(kind, 0) + 1
+    return {"source_counts": dict(sorted(counts.items()))}
 
 
 def _render_adjudication_inputs(snapshot, _corpus, entry) -> str:
@@ -87,9 +144,14 @@ def _render_adjudication_inputs(snapshot, _corpus, entry) -> str:
         except (ValueError, TypeError):
             sections.append(f"### {name} [UNAVAILABLE]\n\noutput is not valid JSON")
             continue
+        if not isinstance(payload, dict):
+            sections.append(f"### {name} [UNAVAILABLE]\n\noutput is not a JSON object")
+            continue
+        projected = _attach_verified_execution(_without_remediation(payload), outcome)
+        projected["evidence_summary"] = _evidence_summary(projected)
         sections.append(
             f"### {name} [AVAILABLE]\n\n```json\n"
-            f"{json.dumps(_without_remediation(payload), indent=2, ensure_ascii=False)}\n```"
+            f"{json.dumps(projected, indent=2, ensure_ascii=False)}\n```"
         )
     return "\n\n".join(sections) if sections else "_No reviewer claims in scope._"
 

@@ -21,12 +21,13 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal
 
 import yaml
@@ -59,6 +60,14 @@ class RuntimeCapabilities:
     sdk_package_version: str
     sdk_protocol_version: str
     tool_source: Literal["cache", "probe"]
+    reasoning_effort_supported_models: frozenset[str] = frozenset()
+    reasoning_efforts_by_model: Mapping[str, frozenset[str]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        efforts = {
+            model: frozenset(values) for model, values in self.reasoning_efforts_by_model.items()
+        }
+        object.__setattr__(self, "reasoning_efforts_by_model", MappingProxyType(efforts))
 
     @property
     def provenance(self) -> str:
@@ -416,7 +425,28 @@ async def _resolve_runtime_capabilities(force_tool_probe: bool) -> RuntimeCapabi
     client = require_sdk().CopilotClient(**resolve_auth().client_kwargs())
     await client.start()
     try:
-        model_ids = frozenset(model.id for model in await client.list_models())
+        models = await client.list_models()
+        model_ids = frozenset(model.id for model in models)
+        reasoning_effort_supported_models = frozenset(
+            model.id
+            for model in models
+            if bool(
+                getattr(
+                    getattr(getattr(model, "capabilities", None), "supports", None),
+                    "reasoning_effort",
+                    False,
+                )
+            )
+        )
+        reasoning_efforts_by_model = {
+            model.id: frozenset(
+                effort
+                for effort in (getattr(model, "supported_reasoning_efforts", None) or ())
+                if isinstance(effort, str)
+            )
+            for model in models
+            if getattr(model, "supported_reasoning_efforts", None) is not None
+        }
         cli_version = copilot_cli_version()
         versions = sdk_versions()
         if cli_version == "unknown":
@@ -441,6 +471,8 @@ async def _resolve_runtime_capabilities(force_tool_probe: bool) -> RuntimeCapabi
             sdk_package_version=versions.package,
             sdk_protocol_version=versions.protocol,
             tool_source=tools.source,
+            reasoning_effort_supported_models=reasoning_effort_supported_models,
+            reasoning_efforts_by_model=reasoning_efforts_by_model,
         )
     finally:
         await client.stop()

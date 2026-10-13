@@ -196,8 +196,7 @@ def ado_clone_url(pr: PrReference) -> str:
 
     Uses the PR's own ``host`` so a ``{org}.visualstudio.com`` PR clones from that
     host and a ``dev.azure.com`` PR from there. Both forms normalize to the same
-    discovery key (:func:`inputs.workspace.normalize_remote_url`), so a clone made
-    from either is still matched against a user's existing checkout of the other.
+    managed-cache key (:func:`inputs.workspace.normalize_remote_url`).
     """
     host = pr.host or "dev.azure.com"
     if host == "dev.azure.com":

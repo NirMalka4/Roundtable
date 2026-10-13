@@ -164,6 +164,37 @@ def test_publishing_policy_defaults_to_no_floor_and_changes_fingerprint(tmp_path
     assert filtered.fingerprint != unfiltered.fingerprint
 
 
+def test_reasoning_effort_changes_configuration_fingerprint(tmp_path) -> None:
+    base = {
+        "name": "synthetic",
+        "agents": [
+            {
+                "key": "Reviewer",
+                "emoji": "R",
+                "system_prompt": {"instructions": "Reviewer.agent.md"},
+                "model": "gpt-5.6-sol",
+            }
+        ],
+    }
+
+    medium = Configuration.from_document(
+        {
+            **base,
+            "agents": [{**base["agents"][0], "reasoning_effort": "medium"}],
+        },
+        root=tmp_path,
+    )
+    high = Configuration.from_document(
+        {
+            **base,
+            "agents": [{**base["agents"][0], "reasoning_effort": "high"}],
+        },
+        root=tmp_path,
+    )
+
+    assert medium.fingerprint != high.fingerprint
+
+
 # ── load_config_name: default + explicit key ─────────────────────────────────
 def test_load_config_name_defaults_when_key_absent(tmp_path) -> None:
     cfg = tmp_path / "no_name.yaml"

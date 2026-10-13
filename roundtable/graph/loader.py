@@ -385,8 +385,8 @@ def entry_to_dict(e: GraphEntry) -> dict[str, Any]:
     Inverse of :func:`record_to_entry`. Defines the ``agent_graph.yaml`` schema.
     The static system prompt is emitted as a nested ``system_prompt`` block
     (``instructions`` = the agent body, always first; ``shared_context`` = the
-    ordered list of appended ``Shared/*`` files). ``model`` / ``tools`` / ``mcp`` are the
-    per-agent LLM config (moved out of the ``.agent.md``
+    ordered list of appended ``Shared/*`` files). ``model`` / ``reasoning_effort`` /
+    ``tools`` / ``mcp`` are the per-agent LLM config (moved out of the ``.agent.md``
     frontmatter — the graph is now the single source of truth). Non-LLM entries
     (empty ``prompt_path``) emit none of these.
     """
@@ -403,6 +403,8 @@ def entry_to_dict(e: GraphEntry) -> dict[str, Any]:
         rec["system_prompt"] = sp
     if e.model:
         rec["model"] = e.model
+    if e.reasoning_effort:
+        rec["reasoning_effort"] = e.reasoning_effort
     if e.tools is not None:
         rec["tools"] = list(e.tools)
     if e.tool_policy is not None:
@@ -469,6 +471,7 @@ def record_to_entry(rec: dict[str, Any]) -> GraphEntry:
         delivery_label=rec.get("delivery_label"),
         shared_context=shared_context,
         model=rec.get("model"),
+        reasoning_effort=rec.get("reasoning_effort"),
         tools=(tuple(rec["tools"]) if rec.get("tools") is not None else None),
         tool_policy=(
             _tool_policy_from_dict(rec["tool_policy"])

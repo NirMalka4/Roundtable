@@ -28,7 +28,7 @@ DEFERRED. Note: publishing does NOT replay ``git diff`` in the review worktree â
 
 from __future__ import annotations
 
-from ._gitexec import GitError, GitResult, run_git
+from ._gitexec import GIT_POLICY_VERSION, GitError, GitProfile, GitResult, run_git
 from .ado_identity import (
     AdoIdentity,
     build_identity,
@@ -44,6 +44,13 @@ from .git_context import (
     gather_review_context,
     resolve_default_base_branch,
     resolve_target_ref,
+)
+from .incremental import (
+    IncrementalReviewError,
+    ReviewBaseline,
+    hint_fingerprint,
+    load_review_baseline,
+    validate_review_interval,
 )
 from .pr_diff import (
     PrMetadata,
@@ -69,20 +76,36 @@ from .replay import (
     restore_replay_session,
 )
 from .repo_detector import RepoInfo, detect_repos
+from .target import (
+    AcquisitionSource,
+    ComparisonType,
+    ObjectProvenance,
+    RepositoryTarget,
+    ReviewTarget,
+    RevisionTarget,
+)
 from .workspace import (
     WorkspaceError,
     WorkspaceRequest,
+    build_bundle_workspace,
     build_review_workspace,
+    ensure_commits,
     reconcile_orphans,
 )
 
 __all__ = [
+    "GIT_POLICY_VERSION",
     "REPLAY_CONTEXT_FILE",
+    "AcquisitionSource",
     "AdoIdentity",
+    "ComparisonType",
     "ContextMetadata",
     "GitError",
+    "GitProfile",
     "GitResult",
+    "IncrementalReviewError",
     "Mode",
+    "ObjectProvenance",
     "ParsedAdoUrl",
     "PrMetadata",
     "PrReference",
@@ -90,21 +113,29 @@ __all__ = [
     "ReplayError",
     "ReplaySession",
     "RepoInfo",
+    "RepositoryTarget",
+    "ReviewBaseline",
     "ReviewContextOptions",
     "ReviewContextResult",
+    "ReviewTarget",
+    "RevisionTarget",
     "WorkspaceError",
     "WorkspaceRequest",
     "ado_clone_url",
+    "build_bundle_workspace",
     "build_identity",
     "build_review_workspace",
     "capture_replay_context",
     "detect_repos",
     "determine_base_branch",
+    "ensure_commits",
     "extract_changed_files",
     "fetch_pr_by_merge_commit",
     "fetch_pr_metadata",
     "gather_review_context",
+    "hint_fingerprint",
     "load_replay_session",
+    "load_review_baseline",
     "materialize_replay_access",
     "parse_ado_remote_url",
     "parse_pr_reference",
@@ -115,4 +146,5 @@ __all__ = [
     "resolve_target_ref",
     "restore_replay_session",
     "run_git",
+    "validate_review_interval",
 ]

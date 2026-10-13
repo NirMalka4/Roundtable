@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from roundtable.backend import RetentionPolicy
 from roundtable.persistence.tool_redaction import (
+    execution_facts,
     redact_args,
     redact_tool_calls,
     retain_tool_calls,
@@ -46,8 +47,8 @@ def test_redact_args_clips_long_scalar():
 
 def test_redact_tool_calls_shapes_and_omits_empty_args():
     raw = [
-        {"name": "view", "args": {"path": "a.py", "secret": "s"}},
-        {"name": "bash", "args": {"command": "rm -rf /"}},  # command not allowlisted
+        {"callRef": "call-001", "name": "view", "args": {"path": "a.py", "secret": "s"}},
+        {"callRef": "unsafe", "name": "bash", "args": {"command": "rm -rf /"}},
         {"name": "ado-get_pull_request", "args": {"pullRequestId": 1, "body": "x"}},
         {"not_a_name": True},  # skipped
     ]
@@ -55,6 +56,7 @@ def test_redact_tool_calls_shapes_and_omits_empty_args():
     assert out == [
         {
             "name": "view",
+            "callRef": "call-001",
             "args": {"path": "a.py"},
             "argumentRetention": {"dropped": {"secret": "unretained"}},
         },
@@ -67,6 +69,48 @@ def test_redact_tool_calls_shapes_and_omits_empty_args():
             "args": {"pullRequestId": 1},
             "argumentRetention": {"dropped": {"body": "sensitive"}},
         },
+    ]
+
+
+def test_execution_facts_keep_only_operation_and_safe_targets() -> None:
+    facts = execution_facts(
+        "powershell",
+        {
+            "command": (
+                "python -m pytest tests/unit/test_auth.py::test_expired -q --token super-secret"
+            )
+        },
+    )
+    assert facts == {
+        "operation": "test",
+        "targets": ["tests/unit/test_auth.py::test_expired"],
+    }
+
+
+def test_retained_execution_facts_drop_raw_command() -> None:
+    out = redact_tool_calls(
+        [
+            {
+                "callRef": "call-004",
+                "name": "powershell",
+                "args": {"command": "dotnet test tests/Foo.Tests.csproj --token secret"},
+                "ok": True,
+                "exitCode": 0,
+            }
+        ]
+    )
+    assert out == [
+        {
+            "name": "powershell",
+            "callRef": "call-004",
+            "execution": {
+                "operation": "test",
+                "targets": ["tests/Foo.Tests.csproj"],
+            },
+            "argumentRetention": {"dropped": {"command": "sensitive"}},
+            "exitCode": 0,
+            "ok": True,
+        }
     ]
 
 
@@ -147,6 +191,7 @@ def test_powershell_keeps_error_provenance_but_drops_sensitive_message():
             "background": True,
             "shellId": "sh-1",
             "activeAtTimeout": True,
+            "execution": {"operation": "test"},
             "argumentRetention": {"dropped": {"command": "sensitive"}},
             "ok": False,
             "toolError": {

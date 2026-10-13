@@ -9,7 +9,7 @@ from typing import Protocol
 from roundtable.decision import APPROVE
 
 from .model import AdoptionRecord
-from .query import query_records, read_jsonl
+from .query import filter_review_scope, query_records, read_jsonl, review_scope_kind
 
 _SEVERITY_RANK = {
     "info": 0,
@@ -25,9 +25,10 @@ _BREAKDOWNS = (
     ("Reviews by acquisition source", "reviews", "installationSource"),
     ("Reviews by version", "reviews", "toolVersion"),
     ("Reviews by verdict", "reviews", "verdict"),
-    ("Findings by severity", "findings", "severity"),
-    ("Findings by category", "findings", "category"),
-    ("Findings by agent", "findings", "agent"),
+    ("Reviews by scope", "reviews", "reviewScope"),
+    ("Finding occurrences by severity", "findings", "severity"),
+    ("Finding occurrences by category", "findings", "category"),
+    ("Finding occurrences by agent", "findings", "agent"),
 )
 
 
@@ -111,6 +112,7 @@ def _review_row(record: AdoptionRecord, resolver: LinkResolver | None) -> str:
         f'<td class="number">{pr_cell}</td>'
         f"<td>{html.escape(record.configuration_name)}</td>"
         f"<td>{html.escape(record.tool_version)}</td>"
+        f"<td>{html.escape(review_scope_kind(record))}</td>"
         f"<td>{html.escape(record.verdict)}</td>"
         f"<td>{html.escape(severity)}</td>"
         "</tr>"
@@ -134,11 +136,12 @@ def _recent_reviews(
         for record in sorted(records, key=_review_priority, reverse=True)
     )
     if not rows:
-        rows = '<tr><td colspan="7" class="empty">No review records</td></tr>'
+        rows = '<tr><td colspan="8" class="empty">No review records</td></tr>'
     return (
         '<section class="panel wide"><h2>Review execution audit queue</h2>'
         "<table><thead><tr><th>Recorded</th><th>Repository</th><th>PR</th>"
-        "<th>Configuration</th><th>Version</th><th>Verdict</th><th>Highest severity</th>"
+        "<th>Configuration</th><th>Version</th><th>Review scope</th><th>Verdict</th>"
+        "<th>Highest severity</th>"
         f"</tr></thead><tbody>{rows}</tbody></table></section>"
     )
 
@@ -147,13 +150,22 @@ def render_html(
     records: tuple[AdoptionRecord, ...],
     *,
     link_resolver: LinkResolver | None = None,
+    review_scope: str = "all",
 ) -> str:
+    records = filter_review_scope(records, review_scope)
     available = sum(record.findings_available for record in records)
     cards = (
-        ("Reviewed PRs", _unique_prs(records)),
+        ("PRs with review activity", _unique_prs(records)),
         ("Review executions", len(records)),
-        ("Findings", _finding_count(records)),
-        ("Finding coverage", f"{available}/{len(records)}"),
+        ("Full review executions", sum(review_scope_kind(record) == "full" for record in records)),
+        (
+            "Incremental executions",
+            sum(review_scope_kind(record) == "incremental" for record in records),
+        ),
+        ("Legacy scope unknown", sum(review_scope_kind(record) == "legacy" for record in records)),
+        ("APPROVE executions", sum(record.verdict == APPROVE for record in records)),
+        ("Finding occurrences", _finding_count(records)),
+        ("Finding projection coverage", f"{available}/{len(records)}"),
     )
     card_html = "".join(
         '<div class="card">'
@@ -194,7 +206,10 @@ th {{ color: #586069; }} .number {{ text-align: right; }} .empty {{ color: #5860
 </head>
 <body><main>
 <h1>Roundtable adoption report</h1>
-<p class="subtitle">Offline aggregate generated from collected PR review metadata.</p>
+<p class="subtitle">Offline aggregate generated from collected PR review metadata.
+Scope filter: {html.escape(review_scope)}. Discovery labels indicate review activity, not full-current approval.
+Verdicts apply only to each recorded review scope. Legacy scope is unknown.
+Finding totals count occurrences across runs, not unique unresolved defects.</p>
 <div class="cards">{card_html}</div>
 <div class="grid">{breakdowns}</div>
 {_recent_reviews(records, link_resolver)}
@@ -208,11 +223,12 @@ def write_report(
     output_path: str | Path,
     *,
     link_resolver: LinkResolver | None = None,
+    review_scope: str = "all",
 ) -> Path:
     target = Path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
-        render_html(read_jsonl(input_path), link_resolver=link_resolver),
+        render_html(read_jsonl(input_path), link_resolver=link_resolver, review_scope=review_scope),
         encoding="utf-8",
     )
     return target

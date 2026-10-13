@@ -117,7 +117,7 @@ def test_grounding_says_what_each_citation_contributes(judge) -> None:
 def test_reviewer_anchors_are_not_published_as_grounding(judge) -> None:
     thread = _thread(judge)
     bullets = _grounding_bullets(thread)
-    cited = {c["file"] for c in judge["claims"][0]["evidence"]}
+    cited = {c["reference"] for c in judge["claims"][0]["evidence"]}
     reviewer_only = [
         a["filePath"]
         for a in _example("taintcheck")["findings"][0]["anchors"]
@@ -130,24 +130,26 @@ def test_reviewer_anchors_are_not_published_as_grounding(judge) -> None:
         assert not any(path in bullet for bullet in bullets)
 
 
-def test_remediation_proof_is_separate_from_issue_grounding(judge) -> None:
+def test_anchored_remediation_keeps_only_owner_facing_fields_after_grounding(judge) -> None:
     thread = _thread(judge)
     remediation = _example("taintcheck")["findings"][0]["remediation"]
     rationale = remediation["rationale"]
+    proposal = remediation["proposal"]
     illustration = remediation["illustration"].strip()
     reviewer_check = remediation["checks"][0]["observation"]
     scout_observation = "The sink exposes a parameter API."
 
     assert rationale in thread
+    assert proposal not in thread
     assert reviewer_check not in thread
-    assert scout_observation in thread
+    assert scout_observation not in thread
+    assert "**Support**" not in thread
     assert (
-        thread.index("### Issue")
+        thread.index(judge["claims"][0]["reason"])
         < thread.index("**Grounding**")
         < thread.index("### Suggested remediation")
         < thread.index(rationale)
         < thread.index(illustration)
-        < thread.index("**Support**")
     )
     assert all(rationale not in bullet for bullet in _grounding_bullets(thread))
     assert all(scout_observation not in bullet for bullet in _grounding_bullets(thread))

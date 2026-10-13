@@ -28,6 +28,7 @@ from roundtable.delivery import (
     get_projector,
 )
 from roundtable.review import OverlayKey
+from roundtable.types import REVIEW_COMPLETE_KEY
 
 from .publish_flow import PublishOptions, run_publish
 from .unpublish_flow import UnpublishOptions, run_unpublish
@@ -120,6 +121,15 @@ def _recorded_artifacts_root(session_dir: str) -> str | None:
     return None
 
 
+def _review_complete(session_dir: str) -> bool | None:
+    try:
+        trace = json.loads((Path(session_dir) / "trace.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    complete = trace.get(REVIEW_COMPLETE_KEY)
+    return complete if isinstance(complete, bool) else None
+
+
 class AzureDevOpsPublisher:
     """Publish/unpublish a review session's findings to its Azure DevOps PR."""
 
@@ -174,6 +184,7 @@ class AzureDevOpsPublisher:
                 configuration,
                 session_dir=session_dir,
                 artifacts_root=_recorded_artifacts_root(session_dir),
+                review_complete=_review_complete(session_dir),
             )
         except (ValueError, RuntimeError) as err:
             print(f"[publish] BLOCKED — {err}", file=sys.stderr)
@@ -181,6 +192,9 @@ class AzureDevOpsPublisher:
 
         for warning in report.anchor_warnings:
             print(f"[publish] WARNING — {warning}", file=sys.stderr)
+        partial_error = getattr(report, "partial_error", None)
+        if partial_error is not None:
+            print(f"[publish] PARTIAL — {partial_error}", file=sys.stderr)
 
         print(
             f"[publish] total={report.total} eligible={report.eligible} "
@@ -231,7 +245,11 @@ class AzureDevOpsPublisher:
             f"failed={report.failed}",
             file=sys.stderr,
         )
-        return PublishOutcome(ok=report.ok, exit_code=EXIT_CLEAN if report.ok else EXIT_ERROR)
+        return PublishOutcome(
+            ok=report.ok,
+            exit_code=EXIT_CLEAN if report.ok else EXIT_ERROR,
+            message=partial_error or "",
+        )
 
     def retract(self, request: RetractRequest) -> PublishOutcome:
         return self.unpublish(str(request.session_dir), request.options)
@@ -288,7 +306,11 @@ class AzureDevOpsPublisher:
                 f"[unpublish] dry-run: wrote {report.matched} match(es) to {report.dry_run_path}",
                 file=sys.stderr,
             )
-            return PublishOutcome(ok=True, exit_code=EXIT_CLEAN, message="dry-run")
+            return PublishOutcome(
+                ok=report.ok,
+                exit_code=EXIT_CLEAN if report.ok else EXIT_ERROR,
+                message="dry-run",
+            )
 
         for result in report.results:
             print(f"[unpublish]   {result.finding_id}: {result.status}", file=sys.stderr)

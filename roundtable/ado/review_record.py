@@ -16,11 +16,13 @@ from roundtable.adoption import (
     encode_metadata_marker,
     finding_records,
     installation_source,
+    strip_metadata_markers,
 )
 from roundtable.delivery import get_projector
 from roundtable.graph import Configuration
 from roundtable.inputs import PrReference
 from roundtable.review import OverlayKey, ReviewResult
+from roundtable.types import REVIEW_SCOPE_KEY, ReviewScope, opaque_run_id
 
 from .pr_labels import PrLabelClient, stamp_adoption_label
 from .pr_threads import PostResult
@@ -47,6 +49,13 @@ def build_review_record(
     now: datetime | None = None,
     source: str | None = None,
 ) -> ReviewRecord:
+    scope = None
+    if REVIEW_SCOPE_KEY in subject:
+        scope = ReviewScope.from_dict(subject[REVIEW_SCOPE_KEY])
+        scope.validate_snapshot(
+            subject.get(OverlayKey.SUBJECT_BASE_SHA, ""),
+            subject.get(OverlayKey.SUBJECT_SOURCE_SHA, ""),
+        )
     identity = configuration.identity
     projected = None
     if configuration.projector is not None:
@@ -60,7 +69,11 @@ def build_review_record(
     counts = tuple(sorted((str(key), int(value)) for key, value in source_counts.items()))
     timestamp = (now or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return ReviewRecord(
-        session_id=result.persist.session_dir.name,
+        session_id=(
+            opaque_run_id(result.persist.session_dir.name)
+            if scope is not None
+            else result.persist.session_dir.name
+        ),
         recorded_at=timestamp,
         organization=pr.org,
         project=pr.project,
@@ -77,6 +90,8 @@ def build_review_record(
         findings_available=findings_available,
         counts=counts,
         findings=findings,
+        schema_version=2 if scope is not None else 1,
+        review_scope=scope,
     )
 
 
@@ -87,10 +102,12 @@ def append_metadata(
     session_reference: str | None = None,
 ) -> str:
     published_record = (
-        replace(record, session_id=session_reference) if session_reference is not None else record
+        replace(record, session_id=session_reference)
+        if session_reference is not None and record.schema_version == 1
+        else record
     )
     marker = encode_metadata_marker(published_record)
-    without_existing = summary.split("\n<!-- Roundtable-Metadata:v1:", 1)[0].rstrip()
+    without_existing = strip_metadata_markers(summary)
     return f"{without_existing}\n\n{marker}"
 
 
@@ -150,6 +167,7 @@ def record_review(
         record.configuration_name,
         record.installation_source,
         graph_config_sha=record.graph_config_sha,
+        schema_version=record.schema_version,
     )
     _write_state(root, record, label, status="pending")
     try:

@@ -64,6 +64,7 @@ class TraceKey:
     # ── per-attempt (``attemptsDetail[]``) ───────────────────────────────────
     ATTEMPT = "attempt"
     MODEL = "model"
+    REASONING_EFFORT = "reasoningEffort"
     OUTCOME = "outcome"
     RETRY_FEEDBACK = "retryFeedback"
     BACKEND_OUTCOME = "backendOutcome"

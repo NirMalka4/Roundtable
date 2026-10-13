@@ -13,7 +13,7 @@ import json
 import pytest
 
 from roundtable import cli
-from roundtable.decision import EXIT_CLEAN
+from roundtable.decision import EXIT_CLEAN, EXIT_ERROR
 from roundtable.evaluation import EvaluationRepository
 from roundtable.evaluation import evaluation_refs as cli_evaluation_refs
 
@@ -29,7 +29,7 @@ def _repository() -> EvaluationRepository:
 
 
 def _stub_ado(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
-    monkeypatch.setattr(cli, "_evaluation_repository_input", lambda _arg: (_repository(), None))
+    monkeypatch.setattr(cli, "_evaluation_repository_input", lambda _arg: _repository())
     monkeypatch.setattr(
         cli,
         "list_evaluation_refs",
@@ -49,7 +49,7 @@ def _stub_ado(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
 
 def _run(**overrides: object) -> int:
     fields: dict[str, object] = {
-        "repo": "/repo",
+        "repo": "https://dev.azure.com/org/project/_git/repo",
         "name": None,
         "all": False,
         "dry_run": False,
@@ -72,16 +72,44 @@ def test_requires_a_scope_so_a_bare_invocation_cannot_sweep(
     parser = cli.build_parser()
 
     with pytest.raises(SystemExit):
-        parser.parse_args(["eval-cleanup", "--repo", "/repo"])
+        parser.parse_args(["eval-cleanup", "--repo", "https://dev.azure.com/org/project/_git/repo"])
 
-    parsed = parser.parse_args(["eval-cleanup", "--repo", "/repo", "--all"])
+    parsed = parser.parse_args(
+        [
+            "eval-cleanup",
+            "--repo",
+            "https://dev.azure.com/org/project/_git/repo",
+            "--all",
+        ]
+    )
     assert parsed.all is True and parsed.name is None
 
 
 def test_name_and_all_cannot_be_combined() -> None:
     parser = cli.build_parser()
     with pytest.raises(SystemExit):
-        parser.parse_args(["eval-cleanup", "--repo", "/repo", "--name", "x", "--all"])
+        parser.parse_args(
+            [
+                "eval-cleanup",
+                "--repo",
+                "https://dev.azure.com/org/project/_git/repo",
+                "--name",
+                "x",
+                "--all",
+            ]
+        )
+
+
+def test_cleanup_rejects_local_repository_paths_before_remote_calls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setattr(
+        cli,
+        "list_evaluation_refs",
+        lambda *_args: pytest.fail("invalid repository input must not reach ADO"),
+    )
+
+    assert _run(repo=str(tmp_path), all=True) == EXIT_ERROR
 
 
 def test_sweep_reclaims_every_evaluation_in_the_repository(

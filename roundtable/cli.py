@@ -9,7 +9,7 @@ Common commands:
   roundtable run ...                run any configuration with explicit source inputs
   roundtable doctor                 check setup and authenticated runtime capabilities
   roundtable review <repo>          review a branch and save the verdict + report
-  roundtable review <repo> --pr 42  review an Azure DevOps pull request
+  roundtable review --pr <url>      review an Azure DevOps pull request
   roundtable view <session>         show a saved review's verdict and findings
   roundtable report <session>       open an interactive HTML report of a saved review
 """
@@ -21,10 +21,10 @@ import contextlib
 import json
 import os
 import platform
+import shlex
 import socket
 import subprocess
 import sys
-import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,17 +67,19 @@ from roundtable.evaluation import (
     delete_evaluation_ref,
     find_evaluation_pull_requests,
     list_evaluation_refs,
-    push_exact_refs,
     resolve_commit,
     run_evaluation,
     run_teardown,
+    stage_evaluation_refs,
     sweep_names,
     teardown_targets,
     validate_pr_checkpoint,
 )
 from roundtable.graph import Configuration, get_configuration, graph_config_sha
 from roundtable.inputs import (
+    GIT_POLICY_VERSION,
     GitError,
+    IncrementalReviewError,
     Mode,
     ReplayError,
     ReplaySession,
@@ -86,11 +88,14 @@ from roundtable.inputs import (
     ado_clone_url,
     build_review_workspace,
     capture_replay_context,
+    hint_fingerprint,
     load_replay_session,
+    load_review_baseline,
     materialize_replay_access,
-    parse_ado_remote_url,
     reconcile_orphans,
     restore_replay_session,
+    run_git,
+    validate_review_interval,
 )
 from roundtable.mcp import (
     READY,
@@ -101,6 +106,12 @@ from roundtable.mcp import (
     unique_servers,
     unreachable,
     warm_and_probe,
+)
+from roundtable.providers import (
+    ChangeRequestIdentity,
+    get_git_authorization_resolver,
+    identify_change_request,
+    identify_repository,
 )
 from roundtable.records import write_repo_index
 from roundtable.review import (
@@ -121,12 +132,15 @@ from roundtable.settings import (
     ConfigError,
     ReviewConfig,
     build_review_config,
+    configured_artifacts_root,
     get_settings,
+    relative_artifact_path,
     render_params,
     settings_params,
     validate_update_source,
     with_legacy_fallback,
 )
+from roundtable.types import REVIEW_SCOPE_KEY, ReviewScope, require_commit_id
 
 from . import __version__
 from .context_boundary import check_context_import_boundary
@@ -145,17 +159,10 @@ from .inputs import (
 )
 from .persistence_boundary import check_persistence_import_boundary
 from .rebrand_guard import check_rebrand_guard
-from .review_skill import (
-    default_destination as review_skill_destination,
-)
-from .review_skill import (
-    install as install_review_skill,
-)
-from .review_skill import (
-    status as review_skill_status,
-)
-from .review_skill import (
-    uninstall as uninstall_review_skill,
+from .review_skill_runtime import (
+    add_plan_review_arguments,
+    build_verdict_brief,
+    plan_review,
 )
 from .validation_boundary import check_validation_import_boundary
 
@@ -201,36 +208,30 @@ def _cmd_inputs(args: argparse.Namespace) -> int:
     branch. PR mode (``--pr``): resolve commit SHAs from ADO REST and diff the
     SHA range. The formatted git context goes to stdout; diagnostics to stderr.
     """
-    repo_path = Path(args.repo).resolve()
-    repos = detect_repos(str(repo_path))
-    if not repos:
-        print(f"[inputs] not a git repository: {repo_path}", file=sys.stderr)
-        return 2
-    repo = repos[0]
-    print(
-        f"[inputs] repo={repo.name} branch={repo.branch} remote={repo.remote_url}", file=sys.stderr
-    )
-
     if args.pr:
+        if args.repo is not None:
+            print("[inputs] --pr cannot be combined with a local repo path", file=sys.stderr)
+            return EXIT_BAD_ARGS
         settings = get_settings().workspace
         workspace = None
         try:
-            pr = parse_pr_reference(args.pr, repo.remote_url)
+            pr, change_request = _provider_pr_reference(args.pr)
             metadata = fetch_pr_metadata(pr)
-            worktree_dir = Path(tempfile.mkdtemp(prefix="roundtable-inputs-")) / "worktree"
             workspace = build_review_workspace(
                 WorkspaceRequest(
-                    mode="pr",
-                    repo_path=str(repo_path),
-                    remote_url=ado_clone_url(pr),
+                    mode="remote",
+                    remote_url=change_request.repository.canonical_url,
+                    repository=change_request.repository,
+                    authorization_resolver=get_git_authorization_resolver(
+                        str(change_request.repository.provider)
+                    ),
                     source_sha=metadata.source_commit_sha,
                     base_sha=metadata.target_commit_sha,
                     target_ref=metadata.target_branch,
                 ),
                 settings=settings,
-                worktree_dir=worktree_dir,
-                contextual_dirs=[str(repo_path)],
             )
+            repo = _pr_repo_fallback(pr, metadata)
             result = gather_review_context(
                 ReviewContextOptions(
                     worktree_path=str(workspace.path),
@@ -238,6 +239,7 @@ def _cmd_inputs(args: argparse.Namespace) -> int:
                     target_branch=metadata.target_branch or "main",
                     source_branch=_reviewed_branch(repo, metadata),
                     source_sha=metadata.source_commit_sha,
+                    target_sha=metadata.target_commit_sha,
                     mode=cast(Mode, workspace.mode),
                 )
             )
@@ -257,19 +259,54 @@ def _cmd_inputs(args: argparse.Namespace) -> int:
         print(result.git_context)
         return 0 if result.changed_files else 1
 
+    repo_path = Path(args.repo or Path.cwd()).resolve()
+    repos = detect_repos(str(repo_path))
+    if not repos:
+        print(f"[inputs] not a git repository: {repo_path}", file=sys.stderr)
+        return 2
+    repo = repos[0]
+    print(
+        f"[inputs] repo={repo.name} branch={repo.branch} remote={repo.remote_url}", file=sys.stderr
+    )
     try:
         base_branch = _resolve_verify_base(repo_path, args.base_branch, "[inputs]")
     except _BaseBranchUnresolved as err:
         print(f"[inputs] {err}", file=sys.stderr)
         return EXIT_BAD_ARGS
-    result = gather_review_context(
-        ReviewContextOptions(
-            worktree_path=str(repo_path),
-            repo_name=repo.name,
-            target_branch=base_branch,
-            source_branch=_reviewed_branch(repo, None),
+    workspace = None
+    try:
+        source_sha = run_git(["rev-parse", "HEAD^{commit}"], str(repo_path)).stdout.strip()
+        base_sha = run_git(
+            ["rev-parse", f"{resolve_target_ref(str(repo_path), base_branch)}^{{commit}}"],
+            str(repo_path),
+        ).stdout.strip()
+        workspace = build_review_workspace(
+            WorkspaceRequest(
+                mode="local",
+                repo_path=repo.root_path,
+                source_sha=source_sha,
+                base_sha=base_sha,
+                target_ref=base_branch,
+            ),
+            settings=get_settings().workspace,
         )
-    )
+        result = gather_review_context(
+            ReviewContextOptions(
+                worktree_path=str(workspace.path),
+                repo_name=repo.name,
+                target_branch=base_branch,
+                source_branch=_reviewed_branch(repo, None),
+                source_sha=source_sha,
+                target_sha=base_sha,
+                mode=cast(Mode, workspace.mode),
+            )
+        )
+    except (ValueError, GitError, WorkspaceError) as err:
+        print(f"[inputs] failed to capture Git context: {err}", file=sys.stderr)
+        return EXIT_ERROR
+    finally:
+        if workspace is not None:
+            workspace.cleanup()
     md = result.metadata
     print(
         f"[inputs] diff={md.diff_command} files={md.changed_file_count} "
@@ -323,6 +360,114 @@ def _corpus_payloads(diff: str, git_history: str = "") -> dict[str, str]:
     return payloads
 
 
+def _freeze_hint_fingerprint(args: argparse.Namespace) -> str:
+    try:
+        return hint_fingerprint(
+            getattr(args, "hint", None),
+            getattr(args, "hint_path", None),
+        )
+    except OSError as err:
+        print(
+            f"[review] --hint-path could not be read ({err}); continuing without it",
+            file=sys.stderr,
+        )
+        args.hint_path = None
+        return hint_fingerprint(getattr(args, "hint", None), None)
+
+
+def _baseline_review_settings(args: argparse.Namespace, config: ReviewConfig) -> dict[str, Any]:
+    params = {entry.name: entry.value for entry in config.params}
+    return {
+        "maxAttempts": config.max_attempts,
+        "sessionReuse": getattr(args, "session_reuse", True),
+        "backendName": getattr(args, "_backend_name", "copilot"),
+        "promptDir": params.get("prompt_dir"),
+        "mcpRegistry": params.get("mcp_npm_registry"),
+        "hintFingerprint": _freeze_hint_fingerprint(args),
+    }
+
+
+def _capture_review_result(args, repo, workspace, target_branch, source_branch, metadata):
+    cwd = str(workspace.path)
+    target_sha = (
+        metadata.target_commit_sha
+        if metadata is not None
+        else (
+            require_commit_id(workspace.base_sha)
+            if getattr(workspace, "target", None) is not None
+            else run_git(
+                ["rev-parse", f"{resolve_target_ref(cwd, target_branch)}^{{commit}}"], cwd
+            ).stdout.strip()
+        )
+    )
+    source_sha = (
+        metadata.source_commit_sha
+        if metadata is not None
+        else (
+            require_commit_id(workspace.source_sha)
+            if getattr(workspace, "target", None) is not None
+            else run_git(["rev-parse", "HEAD^{commit}"], cwd).stdout.strip()
+        )
+    )
+    scope = _incremental_scope(args, workspace, source_branch, target_sha, source_sha)
+    result = gather_review_context(
+        ReviewContextOptions(
+            worktree_path=cwd,
+            repo_name=repo.name,
+            target_branch=target_branch,
+            source_branch=source_branch,
+            source_sha=source_sha,
+            target_sha=scope.comparison_base_sha if scope else target_sha,
+            comparison=scope.comparison if scope else "three-dot",
+            mode=workspace.mode,
+        )
+    )
+    scope = scope or ReviewScope(
+        "full", target_sha, "three-dot", require_commit_id(result.metadata.base_sha)
+    )
+    return result, scope, target_sha
+
+
+def _incremental_scope(args, workspace, source_branch, target_sha, source_sha):
+    baseline = getattr(args, "_review_baseline", None)
+    if baseline is None:
+        return None
+    from roundtable.inputs import ensure_commits
+
+    ensure_commits(Path(workspace.path), (baseline.source_sha, target_sha, source_sha))
+    target = getattr(workspace, "target", None)
+    if target is None:
+        raise IncrementalReviewError("current workspace has no verified repository identity")
+    return validate_review_interval(
+        baseline,
+        repo_path=Path(workspace.path),
+        repository_identity=target.repository.cache_key,
+        mode="pr" if args.pr else "branch",
+        pr_id=parse_pr_reference(args.pr).pr_id if args.pr else None,
+        source_branch=source_branch,
+        target_sha=target_sha,
+        source_sha=source_sha,
+    )
+
+
+def _scope_subject(subject, result, scope, target_sha, workspace):
+    subject.update(
+        targetSha=target_sha,
+        diffCommand=result.metadata.diff_command,
+    )
+    subject[REVIEW_SCOPE_KEY] = scope.to_dict()
+    if subject["mode"] == "pr":
+        subject["prChangedFiles"] = (
+            run_git(
+                ["diff", "-M", "--name-only", f"{target_sha}...{subject['sourceSha']}"],
+                str(workspace.path),
+            ).stdout.splitlines()
+            if scope.kind == "incremental"
+            else list(result.changed_files)
+        )
+    return subject
+
+
 def _build_review_context(
     args: argparse.Namespace,
     repo,
@@ -360,15 +505,8 @@ def _build_review_context(
     if args.pr:
         assert pr is not None and metadata is not None  # guaranteed in PR mode
         target_branch = metadata.target_branch or "main"
-        result = gather_review_context(
-            ReviewContextOptions(
-                worktree_path=str(workspace.path),
-                repo_name=repo.name,
-                target_branch=target_branch,
-                source_branch=source_branch,
-                source_sha=metadata.source_commit_sha,
-                mode=workspace.mode,
-            )
+        result, scope, target_sha = _capture_review_result(
+            args, repo, workspace, target_branch, source_branch, metadata
         )
         identities = resolve_ado_identities(pr=pr, remote_url=repo.remote_url)
         ado_active = bool(identities)
@@ -386,6 +524,8 @@ def _build_review_context(
                 pr_description=metadata.description,
                 hint=hint,
                 hint_path=hint_path,
+                review_scope=scope,
+                target_sha=target_sha,
             ),
         )
         mcp_ctx = McpBuildContext(ado_org=identities[0].org if ado_active else None)
@@ -399,6 +539,8 @@ def _build_review_context(
             source_sha=metadata.source_commit_sha,
             base_sha=metadata.target_commit_sha,
         )
+        subject = _scope_subject(subject, result, scope, target_sha, workspace)
+        _annotate_managed_snapshot(subject, workspace)
         return (
             result.git_context,
             header,
@@ -414,18 +556,21 @@ def _build_review_context(
             subject,
         )
 
-    base_branch = _resolve_verify_base(workspace.path, args.base_branch, "[review]")
-    result = gather_review_context(
-        ReviewContextOptions(
-            worktree_path=str(workspace.path),
-            repo_name=repo.name,
-            target_branch=base_branch,
-            source_branch=source_branch,
-            mode=workspace.mode,
-        )
+    workspace_target = getattr(workspace, "target", None)
+    base_branch = (
+        workspace_target.revision.base_label
+        if workspace_target is not None
+        else _resolve_verify_base(workspace.path, getattr(args, "base_branch", None), "[review]")
     )
-    identities = resolve_ado_identities(repo_path=str(workspace.path), remote_url=repo.remote_url)
-    ado_active = bool(identities)
+    if not base_branch:
+        raise _BaseBranchUnresolved("managed local target is missing its resolved base label")
+    result, scope, target_sha = _capture_review_result(
+        args, repo, workspace, base_branch, source_branch, None
+    )
+    # Local committed snapshots are intentionally provider-free and offline,
+    # even when their Git config names an Azure DevOps origin.
+    identities: list[Any] = []
+    ado_active = False
     header = build_session_header(
         SessionHeaderInputs(
             target_branch=base_branch,
@@ -440,6 +585,8 @@ def _build_review_context(
             pr_description=None,
             hint=hint,
             hint_path=hint_path,
+            review_scope=scope,
+            target_sha=target_sha,
         ),
     )
     mcp_ctx = McpBuildContext(ado_org=identities[0].org if ado_active else None)
@@ -455,8 +602,14 @@ def _build_review_context(
         target_branch=base_branch,
         source_branch=source_branch,
         source_sha=result.metadata.snapshot_sha,
-        base_sha=result.metadata.base_sha,
+        base_sha=(
+            args._review_baseline.subject["baseSha"]
+            if scope.kind == "incremental"
+            else result.metadata.base_sha
+        ),
     )
+    subject = _scope_subject(subject, result, scope, target_sha, workspace)
+    _annotate_managed_snapshot(subject, workspace)
     return (
         result.git_context,
         header,
@@ -465,6 +618,21 @@ def _build_review_context(
         result.changed_files,
         list(identities) if ado_active else [],
         subject,
+    )
+
+
+def _annotate_managed_snapshot(subject: dict[str, Any], workspace) -> None:
+    """Persist portable managed-workspace provenance without donor paths."""
+    target = getattr(workspace, "target", None)
+    if target is None:
+        return
+    acquisition = target.acquisition
+    subject.update(
+        repositoryIdentity=target.repository.cache_key,
+        acquisitionProvenance=acquisition.provenance.value,
+        localOnlyObjects=acquisition.provenance.value == "explicit_local_repository",
+        managedSnapshot=Path(workspace.path).name,
+        gitPolicyVersion=GIT_POLICY_VERSION,
     )
 
 
@@ -528,27 +696,15 @@ def _git_context(
     add_dirs: list[str],
     cwd: str | None,
     changed_files: list[str],
+    subject: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the standalone ``git-context.json`` block — *where* the review read.
 
-    Records how the workspace was resolved (mode + SHAs), the exact paths the
-    agents were granted (``add_dirs`` / ``cwd``), and the discovery decision (which
-    local clone matched, or a clone), so a reviewer can audit that the agents read
-    the reviewed revision without re-deriving it from process state.
+    Records how the workspace was resolved (mode + SHAs) and the exact paths the
+    agents were granted (``add_dirs`` / ``cwd``), so a reviewer can audit that the
+    agents read the reviewed revision without re-deriving it from process state.
     """
-    disc = getattr(workspace, "discovery", None)
-    discovery = (
-        {
-            "source": disc.source,
-            "remoteKey": disc.remote_key,
-            "path": str(disc.path) if disc.path is not None else None,
-            "candidates": list(disc.candidates),
-            "reason": disc.reason,
-        }
-        if disc is not None
-        else None
-    )
-    return {
+    record = {
         "mode": workspace.mode,
         "snapshotSha": workspace.source_sha,
         "baseSha": workspace.base_sha,
@@ -559,8 +715,17 @@ def _git_context(
         "addDirs": list(add_dirs),
         "cwd": cwd,
         "changedFileCount": len(changed_files),
-        "discovery": discovery,
     }
+    if subject is not None:
+        record.update(
+            snapshotSha=subject["sourceSha"],
+            baseSha=subject["baseSha"],
+            targetSha=subject.get("targetSha"),
+            diffCommand=subject.get("diffCommand"),
+        )
+        if REVIEW_SCOPE_KEY in subject:
+            record[REVIEW_SCOPE_KEY] = subject[REVIEW_SCOPE_KEY]
+    return record
 
 
 _UNKNOWN_HOST = "unknown"
@@ -587,7 +752,9 @@ def _host() -> dict[str, str]:
 
 
 def _provenance(
-    args: argparse.Namespace, effective: list[dict[str, Any]] | None = None
+    args: argparse.Namespace,
+    effective: list[dict[str, Any]] | None = None,
+    configuration: Configuration | None = None,
 ) -> dict[str, Any]:
     """Build the ``trace.json`` ``provenance`` block — how the review ran.
 
@@ -603,7 +770,9 @@ def _provenance(
     block: dict[str, Any] = {
         "toolName": "roundtable",
         "toolVersion": __version__,
-        "graphConfigSha": graph_config_sha(),
+        "graphConfigSha": configuration.fingerprint
+        if configuration is not None
+        else graph_config_sha(),
         "host": _host(),
         "invocation": {
             "baseBranch": args.base_branch,
@@ -648,6 +817,10 @@ class _ReviewTarget:
         return _reviewed_branch(self.repo, self.metadata)
 
 
+def _replay_progress(message: str) -> None:
+    print(f"[replay] {message}", file=sys.stderr, flush=True)
+
+
 def _resolve_replay_target(
     input_from: str,
     artifacts_root: Path,
@@ -661,7 +834,7 @@ def _resolve_replay_target(
     restored = restore_replay_session(
         input_from,
         settings=get_settings().workspace,
-        worktree_dir=base_dir / session_id / "worktree",
+        progress=_replay_progress,
     )
     if saved.graph_config_sha is not None:
         current = graph_config_sha(configuration.root)
@@ -701,6 +874,21 @@ def _reviewed_branch(repo, metadata) -> str:
     return repo.branch or "HEAD"
 
 
+def _provider_pr_reference(
+    value: str,
+    identity: ChangeRequestIdentity | None = None,
+) -> tuple[PrReference, ChangeRequestIdentity]:
+    """Resolve a full provider PR URL at the provider-aware CLI boundary."""
+    resolved = identity or identify_change_request(value)
+    if str(resolved.repository.provider) != "azure_devops":
+        raise ValueError(
+            f"provider {resolved.repository.provider} does not supply PR metadata in this build"
+        )
+    if resolved.repository.canonical_url is None:
+        raise ValueError("provider PR identity did not supply a canonical repository URL")
+    return parse_pr_reference(resolved.canonical_url or value), resolved
+
+
 def _pr_repo_fallback(pr, metadata):
     """A minimal repo descriptor for the rare case a freshly materialized worktree
     is not detected as a repo (defensive — a worktree normally detects cleanly).
@@ -720,60 +908,80 @@ def _resolve_review_target(args: argparse.Namespace, artifacts_root: Path) -> _R
     """Detect the repo, resolve the PR (``--pr``), and materialize a workspace at
     the reviewed revision.
 
-    * ``--pr`` / URL: fetch the PR metadata (source/target SHAs), then resolve a
-      detached worktree at the source SHA — discovering a local clone by remote
-      identity or cloning into the bounded cache on a miss. A local checkout is not
-      required (a bare id still needs one for its remote; a full URL bootstraps
-      without one).
-    * local: review the working tree in place (defaults to the current directory).
+    * ``--pr`` URL: fetch PR metadata, synchronize the provider-authenticated
+      managed clone, and detach at the exact source SHA. No local checkout is read.
+    * local: detach the clean committed branch without inspecting or contacting
+      its configured remote (defaults to the current directory).
 
-    The session id / artifact ``base_dir`` are minted here so the per-session
-    worktree lands under ``<artifacts>/<repo-slug>/<session_id>/worktree/``.
+    Session identity and artifact placement remain independent of cache placement.
     """
-    if args.repo is not None:
-        repo_path = Path(args.repo).resolve()
-    elif not args.pr:
-        repo_path = Path.cwd()  # local mode defaults to the current directory
-    else:
-        repo_path = None  # PR-by-URL bootstraps its own clone; no checkout needed
-    local_repos = detect_repos(str(repo_path)) if repo_path is not None else []
     settings = get_settings().workspace
     reconcile_orphans(settings)
 
     if args.pr:
-        remote_hint = local_repos[0].remote_url if local_repos else None
-        pr = parse_pr_reference(args.pr, remote_hint)
+        if args.repo is not None:
+            raise WorkspaceError("--pr cannot be combined with a local repo path")
+        pr, change_request = _provider_pr_reference(
+            args.pr,
+            getattr(args, "_change_request_identity", None),
+        )
         metadata = fetch_pr_metadata(pr)
         label = f"pr-{pr.pr_id}-{metadata.source_branch}"
         session_id = make_session_id(label)
         base_dir = artifacts_root / repo_slug(pr.repo_name)
         workspace = build_review_workspace(
             WorkspaceRequest(
-                mode="pr",
-                repo_path=str(repo_path) if local_repos else None,
-                remote_url=ado_clone_url(pr),
+                mode="remote",
+                remote_url=change_request.repository.canonical_url,
+                repository=change_request.repository,
+                authorization_resolver=get_git_authorization_resolver(
+                    str(change_request.repository.provider)
+                ),
                 source_sha=metadata.source_commit_sha,
                 base_sha=metadata.target_commit_sha,
                 target_ref=metadata.target_branch,
+                additional_commit_shas=(
+                    (args._review_baseline.source_sha,)
+                    if getattr(args, "_review_baseline", None) is not None
+                    else ()
+                ),
             ),
             settings=settings,
-            worktree_dir=base_dir / session_id / "worktree",
-            contextual_dirs=[str(repo_path)] if local_repos else (),
         )
         detected = detect_repos(str(workspace.path))
         repo = detected[0] if detected else _pr_repo_fallback(pr, metadata)
         return _ReviewTarget(workspace, repo, pr, metadata, label, base_dir, session_id)
 
+    repo_path = Path(args.repo).resolve() if args.repo is not None else Path.cwd()
+    local_repos = detect_repos(str(repo_path))
     if not local_repos:
         raise WorkspaceError(f"not a git repository: {repo_path}")
     repo = local_repos[0]
+    base_branch = _resolve_verify_base(
+        Path(repo.root_path), getattr(args, "base_branch", None), "[review]"
+    )
+    source_sha = run_git(["rev-parse", "HEAD^{commit}"], repo.root_path).stdout.strip()
+    base_sha = run_git(
+        ["rev-parse", f"{resolve_target_ref(repo.root_path, base_branch)}^{{commit}}"],
+        repo.root_path,
+    ).stdout.strip()
     label = repo.branch or repo.name
     session_id = make_session_id(label)
     base_dir = artifacts_root / repo_slug(repo.name)
     workspace = build_review_workspace(
-        WorkspaceRequest(mode="local", repo_path=str(repo_path)),
+        WorkspaceRequest(
+            mode="local",
+            repo_path=repo.root_path,
+            source_sha=source_sha,
+            base_sha=base_sha,
+            target_ref=base_branch,
+            additional_commit_shas=(
+                (args._review_baseline.source_sha,)
+                if getattr(args, "_review_baseline", None) is not None
+                else ()
+            ),
+        ),
         settings=settings,
-        worktree_dir=base_dir / session_id / "worktree",
     )
     return _ReviewTarget(workspace, repo, None, None, label, base_dir, session_id)
 
@@ -835,7 +1043,7 @@ def _cmd_review(args: argparse.Namespace) -> int:
     verdict.md, returning the canonical verdict→exit code.
 
     A review workspace (a directory at the reviewed revision) is resolved up front
-    and torn down in ``finally`` so a ``--pr`` clone-worktree never leaks.
+    and torn down in ``finally`` so a managed snapshot never leaks.
     """
     input_from = getattr(args, "input_from", None)
     conflicts = [
@@ -844,6 +1052,7 @@ def _cmd_review(args: argparse.Namespace) -> int:
             ("--pr", getattr(args, "pr", None)),
             ("repo", getattr(args, "repo", None)),
             ("--base-branch", getattr(args, "base_branch", None)),
+            ("--since-review", getattr(args, "since_review", None)),
         )
         if input_from and value is not None
     ]
@@ -853,6 +1062,15 @@ def _cmd_review(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_BAD_ARGS
+    if getattr(args, "pr", None) and getattr(args, "repo", None) is not None:
+        print("[review] --pr cannot be combined with a local repo path", file=sys.stderr)
+        return EXIT_BAD_ARGS
+    if getattr(args, "pr", None):
+        try:
+            args._change_request_identity = identify_change_request(args.pr)
+        except ValueError as err:
+            print(f"[review] {err}", file=sys.stderr)
+            return EXIT_BAD_ARGS
     try:
         backend_name = _resolve_backend_name(
             backend=getattr(args, "backend", None),
@@ -885,10 +1103,31 @@ def _cmd_review(args: argparse.Namespace) -> int:
     # recorded, so what ran is never a mystery. Resolved here, before the workspace,
     # because the artifacts root it yields is where the session lands.
     review_cfg = build_review_config(get_settings(), args)
+    try:
+        args._review_settings = _baseline_review_settings(args, review_cfg)
+    except (OSError, ValueError) as err:
+        print(f"[review] cannot freeze review settings: {err}", file=sys.stderr)
+        return EXIT_ERROR
+    since_review = getattr(args, "since_review", None)
+    if since_review:
+        try:
+            args._review_baseline = load_review_baseline(
+                since_review, configuration, args._review_settings
+            )
+        except IncrementalReviewError as err:
+            print(f"[review] {err}", file=sys.stderr)
+            return EXIT_BAD_ARGS
     print(render_params(review_cfg.params, title="[review] effective config"), file=sys.stderr)
     workspace = None
     try:
         try:
+            if not input_from:
+                preparation = (
+                    "Syncing repository cache (first use clones)"
+                    if getattr(args, "pr", None)
+                    else "Preparing isolated snapshot from local commits"
+                )
+                print(f"[review] {preparation}", file=sys.stderr, flush=True)
             target = (
                 _resolve_replay_target(input_from, review_cfg.artifacts_root, configuration)
                 if input_from
@@ -930,6 +1169,7 @@ def _execute_review(
     # Resolved once here (the single eval): the header needs the inline hint, and
     # both the header pointer and the add_dirs grant below need the staged path.
     hint, hint_src = _resolve_hint_args(args)
+    subject: dict[str, Any]
 
     # Agents run with cwd=workspace.path and read access to it. A --hint-path lives
     # outside that worktree, so instead of widening the grant to its real parent
@@ -978,7 +1218,16 @@ def _execute_review(
                 "sourceSha": revision.source_sha,
                 "baseSha": revision.base_sha,
                 "inputFrom": str(replay.session_dir),
+                "gitPolicyVersion": GIT_POLICY_VERSION,
+                "replayBundleUsed": replay_context.object_bundle is not None,
+                "managedSnapshot": Path(cast(Any, workspace).path).name,
             }
+            if replay_context.review_scope is not None:
+                saved_subject = json.loads(
+                    (replay.session_dir / "trace.json").read_text(encoding="utf-8")
+                ).get("subject", {})
+                subject.update(saved_subject)
+                subject[REVIEW_SCOPE_KEY] = replay_context.review_scope.to_dict()
         else:
             (
                 context,
@@ -997,6 +1246,10 @@ def _execute_review(
                 hint=hint,
                 hint_path=hint_pointer,
             )
+            if subject.get(REVIEW_SCOPE_KEY, {}).get("kind") == "incremental" and not changed_files:
+                scope = ReviewScope.from_dict(subject[REVIEW_SCOPE_KEY])
+                print(f"NO_NEW_CHANGES: {scope.diff_range(subject['sourceSha'])}")
+                return EXIT_CLEAN
             replay_context = capture_replay_context(
                 repo_name=repo.name,
                 repo_path=Path(cast(Any, workspace).path),
@@ -1012,8 +1265,21 @@ def _execute_review(
                 session_dir=base_dir / session_id,
                 hint_path=hint_pointer,
                 hint_grant_dir=hint_grant_dir,
-                capture_overlay=target.pr is None,
+                # Local reviews are committed snapshots; dirty overlays are not
+                # an acquisition mode.
+                capture_overlay=False,
+                portable_objects=target.pr is None,
+                review_scope=(
+                    ReviewScope.from_dict(subject[REVIEW_SCOPE_KEY])
+                    if REVIEW_SCOPE_KEY in subject
+                    else None
+                ),
+                target_sha=subject.get("targetSha"),
+                progress=_replay_progress,
             )
+    except IncrementalReviewError as err:
+        print(f"[review] {err}; request a full review without --since-review", file=sys.stderr)
+        return EXIT_BAD_ARGS
     except _BaseBranchUnresolved as err:
         print(f"[review] {err}", file=sys.stderr)
         return EXIT_BAD_ARGS
@@ -1109,6 +1375,7 @@ def _execute_review(
         add_dirs=add_dirs,
         cwd=run_cwd,
         changed_files=changed_files,
+        subject=subject,
     )
     try:
         result = run_review(
@@ -1134,9 +1401,10 @@ def _execute_review(
             concurrency=review_cfg.concurrency,
             subject=subject,
             diff_stat=_diff_stat(context, changed_files),
-            provenance=_provenance(args, review_cfg.as_trace()),
+            provenance=_provenance(args, review_cfg.as_trace(), configuration),
             git_context=git_context_record,
             replay_context=replay_context.to_dict(),
+            review_settings=getattr(args, "_review_settings", None),
         )
     except Exception as err:
         print(f"[review] pipeline failed: {err}", file=sys.stderr)
@@ -1156,10 +1424,19 @@ def _execute_review(
 
     # Minimal stdout: the verdict line (stdout reserved for the headline result).
     print(
-        f"{result.verdict.verdict_icon} {result.verdict.verdict}  "
+        f"{result.verdict.verdict_icon} {result.verdict.verdict}"
+        f"{' (delta only)' if subject.get(REVIEW_SCOPE_KEY, {}).get('kind') == 'incremental' else ''}  "
         f"session={result.persist.session_dir.name}"
     )
     _print_session_links(result.persist)
+    _print_follow_up_command(
+        args,
+        target,
+        review_cfg,
+        configuration,
+        result.persist.session_dir,
+        subject,
+    )
 
     if getattr(args, "publish", False):
         publish_code = _chained_publish(args, result.persist.session_dir)
@@ -1248,6 +1525,99 @@ def _print_session_links(persist) -> None:
         print(f"[review] report.html not rendered: {err}", file=sys.stderr)
         return
     print(f"[review] report:    {_link(report)}", file=sys.stderr)
+
+
+def _saved_review_complete(session_dir: Path) -> bool:
+    try:
+        trace = json.loads((session_dir / "trace.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(trace, dict) and trace.get("reviewComplete") is True
+
+
+def _follow_up_reference(session_dir: Path, artifacts_root: Path) -> str:
+    if artifacts_root.resolve() != configured_artifacts_root().resolve():
+        return str(session_dir.resolve())
+    return relative_artifact_path(session_dir, artifacts_root)
+
+
+def _follow_up_target_args(
+    args: argparse.Namespace,
+    target: _ReviewTarget,
+    subject: Mapping[str, Any],
+) -> list[str]:
+    if args.pr:
+        return ["--pr", args.pr]
+    repo_path = Path(
+        args.repo or getattr(target.repo, "root_path", None) or target.workspace.path
+    ).resolve()
+    return [str(repo_path), "--base-branch", str(subject["targetBranch"])]
+
+
+def _follow_up_options(
+    args: argparse.Namespace,
+    configuration: Configuration,
+) -> list[str]:
+    options = ["--config", args.config or _configuration_reference(configuration)]
+    backend = getattr(args, "_backend_name", "copilot")
+    if backend != "copilot":
+        options.extend(["--backend", backend])
+    if not getattr(args, "session_reuse", True):
+        options.append("--no-session-reuse")
+    for flag, value in (
+        ("--max-attempts", getattr(args, "max_attempts", None)),
+        ("--concurrency", getattr(args, "concurrency", None)),
+        ("--artifacts-dir", getattr(args, "artifacts_dir", None)),
+        ("--hint", getattr(args, "hint", None)),
+        ("--hint-path", getattr(args, "hint_path", None)),
+    ):
+        if value is not None:
+            options.extend([flag, str(value)])
+    return options
+
+
+def _configuration_reference(configuration: Configuration) -> str:
+    return (
+        configuration.name if configuration.name in shipped_bundles() else str(configuration.root)
+    )
+
+
+def _follow_up_review_argv(
+    args: argparse.Namespace,
+    target: _ReviewTarget,
+    review_cfg: ReviewConfig,
+    configuration: Configuration,
+    session_dir: Path,
+    subject: Mapping[str, Any],
+) -> list[str] | None:
+    if (
+        target.replay_session is not None
+        or getattr(args, "simulate", False)
+        or getattr(args, "_suppress_follow_up", False)
+        or not _saved_review_complete(session_dir)
+    ):
+        return None
+    return [
+        "roundtable",
+        "review",
+        *_follow_up_target_args(args, target, subject),
+        "--since-review",
+        _follow_up_reference(session_dir, review_cfg.artifacts_root),
+        *_follow_up_options(args, configuration),
+    ]
+
+
+def _print_follow_up_command(
+    args: argparse.Namespace,
+    target: _ReviewTarget,
+    review_cfg: ReviewConfig,
+    configuration: Configuration,
+    session_dir: Path,
+    subject: Mapping[str, Any],
+) -> None:
+    argv = _follow_up_review_argv(args, target, review_cfg, configuration, session_dir, subject)
+    if argv is not None:
+        print(f"[review] next:      {shlex.join(argv)}", file=sys.stderr)
 
 
 def _chained_publish(args: argparse.Namespace, session_dir: Path) -> int:
@@ -1342,37 +1712,36 @@ def _run_publish_for_session(
 
 
 def _evaluation_repo_from_remote(remote_url: str) -> EvaluationRepository:
-    parsed = parse_ado_remote_url(remote_url)
-    if parsed is None:
+    identity = identify_repository(remote_url)
+    if str(identity.provider) != "azure_devops":
         raise EvaluationError(
-            f"evaluation PRs require an Azure DevOps git remote; could not parse {remote_url}"
+            f"provider {identity.provider} does not support evaluation in this build"
         )
-    canonical_url = ado_clone_url(
-        PrReference(
-            org=parsed.org,
-            project=parsed.project,
-            repo_name=parsed.repo_name,
-            pr_id=0,
-            host=parsed.host,
-        )
-    )
+    if identity.canonical_url is None:
+        raise EvaluationError("evaluation repository identity has no canonical URL")
+    parts = identity.locator.split("/", 2)
+    if len(parts) != 3:
+        raise EvaluationError("Azure DevOps evaluation repository identity is incomplete")
+    org, project, repository = parts
     return EvaluationRepository(
-        org=parsed.org,
-        project=parsed.project,
-        name=parsed.repo_name,
-        host=parsed.host,
-        remote_url=canonical_url,
+        org=org,
+        project=project,
+        name=repository,
+        host=identity.host,
+        remote_url=identity.canonical_url,
     )
 
 
 def _pr_evaluation_revision(args: argparse.Namespace) -> EvaluationRevision:
     if args.base:
         raise EvaluationError("--base applies only to --from-commit")
-    pr = parse_pr_reference(args.from_pr)
+    if args.repo:
+        raise EvaluationError("--repo cannot be combined with --from-pr")
+    pr, change_request = _provider_pr_reference(args.from_pr)
     metadata = fetch_pr_metadata(pr)
     source_sha = args.at_commit or metadata.source_commit_sha
     return EvaluationRevision(
-        repository=_evaluation_repo_from_remote(ado_clone_url(pr)),
+        repository=_evaluation_repo_from_remote(change_request.repository.canonical_url or ""),
         source_sha=source_sha,
         base_sha=metadata.target_commit_sha,
         source_label=(
@@ -1385,18 +1754,8 @@ def _pr_evaluation_revision(args: argparse.Namespace) -> EvaluationRevision:
     )
 
 
-def _evaluation_repository_input(repo_arg: str) -> tuple[EvaluationRepository, str | None]:
-    repo_candidate = Path(repo_arg).expanduser()
-    local_repo: str | None = None
-    if repo_candidate.exists():
-        repos = detect_repos(str(repo_candidate.resolve()))
-        if not repos or not repos[0].remote_url:
-            raise EvaluationError(f"could not resolve a git remote from {repo_candidate}")
-        local_repo = repos[0].root_path
-        remote_url = repos[0].remote_url
-    else:
-        remote_url = repo_arg
-    return _evaluation_repo_from_remote(remote_url), local_repo
+def _evaluation_repository_input(repo_arg: str) -> EvaluationRepository:
+    return _evaluation_repo_from_remote(repo_arg)
 
 
 def _merge_evaluation_revision(
@@ -1405,6 +1764,7 @@ def _merge_evaluation_revision(
 ) -> EvaluationRevision:
     if args.base or args.at_commit:
         raise EvaluationError("--from-merge-commit cannot be combined with --base or --at-commit")
+    require_commit_id(args.from_merge_commit)
     pr, metadata = fetch_pr_by_merge_commit(
         PrReference(
             org=repository.org,
@@ -1436,6 +1796,8 @@ def _explicit_evaluation_revision(
         raise EvaluationError("--base is required with --from-commit")
     if args.at_commit:
         raise EvaluationError("--at-commit applies only to --from-pr")
+    require_commit_id(args.from_commit)
+    require_commit_id(args.base)
     return EvaluationRevision(
         repository=repository,
         source_sha=args.from_commit,
@@ -1448,18 +1810,26 @@ def _explicit_evaluation_revision(
 
 def _resolve_evaluation_source(
     args: argparse.Namespace,
-) -> tuple[EvaluationRevision, str | None]:
+) -> EvaluationRevision:
     if args.from_pr:
-        return _pr_evaluation_revision(args), None
-    if not args.repo:
-        raise EvaluationError("--repo is required with commit inputs")
-    repository, local_repo = _evaluation_repository_input(args.repo)
-    revision = (
-        _merge_evaluation_revision(args, repository)
-        if args.from_merge_commit
-        else _explicit_evaluation_revision(args, repository)
-    )
-    return revision, local_repo
+        revision = _pr_evaluation_revision(args)
+    else:
+        if not args.repo:
+            raise EvaluationError("--repo is required with commit inputs")
+        repository = _evaluation_repository_input(args.repo)
+        revision = (
+            _merge_evaluation_revision(args, repository)
+            if args.from_merge_commit
+            else _explicit_evaluation_revision(args, repository)
+        )
+    try:
+        require_commit_id(revision.source_sha)
+        require_commit_id(revision.base_sha)
+        if revision.source_tip_sha is not None:
+            require_commit_id(revision.source_tip_sha)
+    except ValueError as err:
+        raise EvaluationError(f"evaluation requires full commit SHAs: {err}") from err
+    return revision
 
 
 def _evaluation_review_args(
@@ -1489,6 +1859,7 @@ def _evaluation_review_args(
         hint_path=None,
         _runtime_capabilities=getattr(args, "_runtime_capabilities", None),
         _result_callback=callback,
+        _suppress_follow_up=True,
     )
 
 
@@ -1543,7 +1914,7 @@ def _run_evaluation_workspace(
             raise EvaluationError(f"review did not produce a persisted session (exit {exit_code})")
         if exit_code not in (EXIT_CLEAN, EXIT_FINDINGS):
             raise EvaluationError(
-                f"review failed with exit {exit_code}; no remote refs were pushed"
+                f"review failed with exit {exit_code}; no remote refs were staged"
             )
         result = captured[0]
         return EvaluationReview(
@@ -1556,12 +1927,7 @@ def _run_evaluation_workspace(
         revision,
         name=args.name,
         review=review,
-        push=lambda rev, source, target: push_exact_refs(
-            rev,
-            source,
-            target,
-            repo_path=workspace_path,
-        ),
+        stage=stage_evaluation_refs,
         create=create_draft_pull_request,
         publish=lambda session, pr_url: _run_publish_for_session(
             str(session),
@@ -1572,38 +1938,48 @@ def _run_evaluation_workspace(
 
 def _resolve_evaluation_workspace(
     revision: EvaluationRevision,
-    local_repo: str | None,
-    temp_dir: str,
 ):
+    identity = identify_repository(revision.repository.remote_url)
+    additional = tuple(
+        dict.fromkeys(
+            sha
+            for sha in (revision.source_tip_sha,)
+            if sha is not None and sha not in {revision.source_sha, revision.base_sha}
+        )
+    )
     return build_review_workspace(
         WorkspaceRequest(
-            mode="pr",
-            repo_path=local_repo,
+            mode="remote",
             remote_url=revision.repository.remote_url,
+            repository=identity,
+            authorization_resolver=get_git_authorization_resolver(str(identity.provider)),
             source_sha=revision.source_sha,
             base_sha=revision.base_sha or None,
+            additional_commit_shas=additional,
         ),
         settings=get_settings().workspace,
-        worktree_dir=Path(temp_dir) / "worktree",
-        contextual_dirs=(str(Path.cwd()),),
     )
 
 
 def _cmd_eval_pr(args: argparse.Namespace) -> int:
     """Review an exact historic diff before creating its evaluation-only draft PR."""
     try:
-        revision, local_repo = _resolve_evaluation_source(args)
+        revision = _resolve_evaluation_source(args)
         capabilities = _resolve_runtime_preflight_or_report("eval-pr", get_configuration())
         if capabilities is None:
             return EXIT_ERROR
         args._runtime_capabilities = capabilities
-        with tempfile.TemporaryDirectory(prefix="roundtable-eval-") as temp_dir:
-            workspace = _resolve_evaluation_workspace(revision, local_repo, temp_dir)
-            try:
-                outcome = _run_evaluation_workspace(args, revision, workspace.path)
-            finally:
-                workspace.cleanup()
-    except (EvaluationError, GitError, WorkspaceError, ValueError, OSError) as err:
+        print(
+            "[eval-pr] Syncing repository cache (first use clones)",
+            file=sys.stderr,
+            flush=True,
+        )
+        workspace = _resolve_evaluation_workspace(revision)
+        try:
+            outcome = _run_evaluation_workspace(args, revision, workspace.path)
+        finally:
+            workspace.cleanup()
+    except (ValueError, OSError, subprocess.SubprocessError, RuntimeError) as err:
         print(f"[eval-pr] {err}", file=sys.stderr)
         return EXIT_ERROR
 
@@ -1633,7 +2009,7 @@ def _cmd_eval_pr(args: argparse.Namespace) -> int:
 def _cmd_eval_cleanup(args: argparse.Namespace) -> int:
     """Reclaim the scratch refs and draft PRs an evaluation left behind."""
     try:
-        repository, _ = _evaluation_repository_input(args.repo)
+        repository = _evaluation_repository_input(args.repo)
         names = sweep_names(list_evaluation_refs(repository)) if args.all else (args.name,)
         outcome = run_teardown(
             teardown_targets(names),
@@ -1771,7 +2147,12 @@ def _cmd_adoption_query(args: argparse.Namespace) -> int:
     from roundtable.adoption import query_jsonl, render_table
 
     try:
-        result = query_jsonl(args.input, args.metric, args.group_by)
+        result = query_jsonl(
+            args.input,
+            args.metric,
+            args.group_by,
+            review_scope=getattr(args, "review_scope", "all"),
+        )
     except (OSError, ValueError) as err:
         print(f"[adoption query] {err}", file=sys.stderr)
         return EXIT_BAD_ARGS
@@ -1786,7 +2167,9 @@ def _cmd_adoption_report(args: argparse.Namespace) -> int:
     from roundtable.adoption import write_report
 
     try:
-        output = write_report(args.input, args.out)
+        output = write_report(
+            args.input, args.out, review_scope=getattr(args, "review_scope", "all")
+        )
     except (OSError, ValueError) as err:
         print(f"[adoption report] {err}", file=sys.stderr)
         return EXIT_BAD_ARGS
@@ -2117,8 +2500,7 @@ _NO_UPDATE_CHECK_ENV = "ROUNDTABLE_NO_UPDATE_CHECK"
 def _check_for_update(updater, source: str) -> int:
     """Report whether a newer version is published, without installing anything.
 
-    Exit ``EXIT_CLEAN`` when up to date / not applicable / the check could not run
-    (fail-soft — a network or auth hiccup must not fail a script), and
+    Exit ``EXIT_CLEAN`` when up to date / not applicable, and
     ``EXIT_ERROR`` when a strictly newer version exists so CI/prompts can detect
     "behind". Honours ``ROUNDTABLE_NO_UPDATE_CHECK`` as an opt-out.
     """
@@ -2131,8 +2513,8 @@ def _check_for_update(updater, source: str) -> int:
     try:
         available = updater.list_remote_versions(source)
     except updater.UpdateError as err:
-        print(f"update: could not check for updates: {err}", file=sys.stderr)
-        return EXIT_CLEAN
+        _report_update_failure(updater, "discovery", err, source)
+        return EXIT_ERROR
     newer = updater.is_outdated(__version__, available)
     if newer is None:
         print(f"update: up to date ({__version__} is the latest at {source})")
@@ -2152,8 +2534,18 @@ def _cmd_update(args: argparse.Namespace) -> int:
     without running it. Refuses on an editable/source install (use git there).
     """
     from . import updater
+    from .release_catalog import load_release_notes, version_rows
 
-    settings = get_settings()
+    listing = args.list or args.version == "list"
+    if args.version == "list" and (args.check or args.dry_run):
+        print("update: list cannot be combined with --check or --dry-run", file=sys.stderr)
+        return EXIT_BAD_ARGS
+
+    try:
+        settings = get_settings()
+    except ConfigError as err:
+        _report_update_failure(updater, "configuration", err)
+        return EXIT_ERROR
     if args.source is not None:
         try:
             source = validate_update_source(args.source, source_name="--source")
@@ -2179,19 +2571,27 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if args.check:
         return _check_for_update(updater, source)
 
-    if args.list:
+    if listing:
         try:
             available = updater.list_remote_versions(source)
         except updater.UpdateError as err:
-            print(f"update: {err}", file=sys.stderr)
+            _report_update_failure(updater, "listing", err, source)
             return EXIT_ERROR
         versions = updater.sort_versions_desc(available)
         if not versions:
             print(f"update: no versions published to the feed yet ({source})")
             return EXIT_CLEAN
+        notes, warning = load_release_notes(source, versions[0])
+        if warning:
+            print(f"update: {warning}", file=sys.stderr)
+        record = updater.local_update_record() or {}
         print(f"Available versions at {source}:")
-        for version in versions:
-            print(f"  {version}")
+        for row in version_rows(
+            versions, notes=notes, current=__version__, pinned=record.get("pin")
+        ):
+            markers = ", ".join(name for name in ("installed", "latest", "pinned") if row[name])
+            suffix = f" [{markers}]" if markers else ""
+            print(f"  {row['version']}{suffix}  {row['description']}")
         return EXIT_CLEAN
 
     if updater.current_install_is_editable():
@@ -2207,82 +2607,200 @@ def _cmd_update(args: argparse.Namespace) -> int:
         available = updater.list_remote_versions(source)
         plan = updater.resolve_plan(args.version, source, available)
     except updater.UpdateError as err:
-        print(f"update: {err}", file=sys.stderr)
+        _report_update_failure(updater, "selection", err, source)
         return EXIT_BAD_ARGS
 
     label = f"{plan.version} (latest)" if plan.is_latest else plan.version
     print(f"update: {__version__} -> {label}  (from {source})")
 
     if args.dry_run:
-        print("update: dry run — would run:\n  " + " ".join(plan.command))
+        print(
+            f"update: dry run — would download roundtable=={plan.version} from {source}, "
+            "then schedule verified uv replacement after this command exits. "
+            "No installation or pin change performed."
+        )
         return EXIT_CLEAN
 
     if not args.yes and not _confirm(f"Reinstall {updater.PACKAGE_NAME} at {plan.version}?"):
         print("update: cancelled.")
         return EXIT_ABORTED
 
-    pid = updater.launcher_pid()
-    if pid is not None:
-        # Windows console-script launcher run: pip can't replace the live
-        # roundtable.exe while this process holds it. Hand off to a detached
-        # helper that waits for the launcher to exit, then runs pip. Success here
-        # means *launched*, not *installed* — the status file carries pip's result.
-        try:
-            handoff = updater.start_detached_update(plan, pid)
-        except OSError as err:
+    try:
+        handoff = updater.schedule_update(plan, source_layer=source_layer)
+    except (updater.UpdateError, OSError, RuntimeError, ValueError) as err:
+        _report_update_failure(updater, "preparation", err, source)
+        return EXIT_ERROR
+    _print_update_handoff(handoff)
+    return EXIT_CLEAN
+
+
+def _report_update_failure(updater, stage: str, error: Exception, source: str = "") -> None:
+    message = updater.sanitize(str(error))
+    print(
+        f"update: {stage} failed; running {__version__}; source: {source}\n{message}",
+        file=sys.stderr,
+    )
+    try:
+        path = updater.diagnostic_failure(stage, str(error), source=source, version=__version__)
+        print(f"update: evidence: {path}", file=sys.stderr)
+    except OSError as persistence_error:
+        print(
+            f"update: cannot save diagnostics: {updater.sanitize(str(persistence_error))}",
+            file=sys.stderr,
+        )
+    print(
+        "update: repair feed authentication/source, then retry `roundtable update --yes`.",
+        file=sys.stderr,
+    )
+
+
+def _print_update_handoff(handoff) -> None:
+    print(
+        "update: prepared and scheduled; installation begins after active commands exit. "
+        "This command uses the current version; the next invocation uses the verified update.\n"
+        f"        log: {handoff.log_path}\n        status: {handoff.status_path}",
+        file=sys.stderr,
+    )
+
+
+def _cmd_uninstall(args: argparse.Namespace) -> int:
+    from . import updater
+
+    try:
+        plan = updater.uninstall_plan()
+        if args.dry_run:
+            print(json.dumps(plan, sort_keys=True))
+            return EXIT_CLEAN
+        if not args.yes and not _confirm(
+            "Remove this user tool, its Roundtable Copilot plugin, and legacy skills?"
+        ):
+            return EXIT_ABORTED
+        handoff = updater.schedule_uninstall()
+    except (updater.UpdateError, OSError, RuntimeError, ValueError) as err:
+        print(f"uninstall: refused or failed: {updater.sanitize(str(err))}", file=sys.stderr)
+        return EXIT_ERROR
+    print(
+        "uninstall: scheduled; removal begins after active commands exit.\n"
+        f"        log: {handoff.log_path}\n        status: {handoff.status_path}\n"
+        "        Confirm status=uninstalled before reinstalling.",
+        file=sys.stderr,
+    )
+    return EXIT_CLEAN
+
+
+def _startup_update_eligible(args: argparse.Namespace) -> bool:
+    if args.command in {"update", "skill", "uninstall"}:
+        return False
+    return not any(
+        getattr(args, flag, False) for flag in ("dry_run", "simulate", "static", "publish_dry_run")
+    )
+
+
+def _startup_update(record: dict) -> None:
+    from . import updater
+
+    previous = updater.previous_update(record)
+    if previous:
+        message = (
+            f"update: previous operation {previous.get('state')}; "
+            f"version {previous.get('version')}; log: {previous.get('log')}"
+        )
+        if previous.get("error"):
+            message += f"\n        evidence: {previous['error']}"
+        if previous.get("state") in {"failed", "rolled-back", "damaged"}:
+            message += (
+                "\n        recovery: retry the explicit update; if the installed runtime "
+                "is unusable, rerun checkout bootstrap"
+            )
+        print(message, file=sys.stderr)
+    if with_legacy_fallback(os.environ).get(_NO_UPDATE_CHECK_ENV):
+        return
+    source = ""
+    try:
+        settings = get_settings()
+        source = settings.update.source or ""
+        if not source:
+            return
+        available = updater.list_remote_versions(source, automatic=True)
+        newer = updater.is_outdated(__version__, available)
+        if not newer:
+            updater.clear_automatic_failure(record)
+            return
+        if record.get("pin"):
+            updater.clear_automatic_failure(record)
+            return
+        updater.schedule_update(
+            updater.resolve_plan("latest", source, available),
+            automatic=True,
+            record=record,
+            source_layer=settings.sources.get("update.source", ""),
+        )
+        updater.clear_automatic_failure(record)
+    except (updater.UpdateError, OSError, RuntimeError, ValueError) as err:
+        if updater.record_automatic_failure(
+            record,
+            stage="startup",
+            error=str(err),
+            source=source,
+        ):
+            _report_update_failure(updater, "startup", err, source)
             print(
-                f"update: could not launch the background updater: {err}\n"
-                "        Run this manually instead:\n  " + " ".join(plan.command),
+                f"update: continuing on verified {__version__}; no runtime files replaced.",
                 file=sys.stderr,
             )
-            return EXIT_ERROR
+
+
+def _dispatch_with_updates(args: argparse.Namespace) -> int:
+    from . import updater
+
+    stack = contextlib.ExitStack()
+    try:
+        record = stack.enter_context(updater.managed_invocation())
+    except (updater.UpdateError, OSError, RuntimeError, ValueError) as err:
         print(
-            f"update: installing {plan.version} in the background "
-            "(this launcher must exit first to release its .exe).\n"
-            f"        log:    {handoff.log_path}\n"
-            f"        status: {handoff.status_path}\n"
-            "        Re-run `roundtable --version` in a few seconds to confirm."
+            f"update: cannot verify managed runtime: {updater.sanitize(str(err))}", file=sys.stderr
         )
-        return EXIT_CLEAN
-
-    code = updater.run_pip(plan.command)
-    if code != 0:
-        print(f"update: pip exited {code}", file=sys.stderr)
         return EXIT_ERROR
-    print(f"update: installed {plan.version}. It takes effect on the next `roundtable` run.")
-    return EXIT_CLEAN
-
-
-def _review_skill_path(args: argparse.Namespace) -> Path:
-    return Path(args.destination) if args.destination else review_skill_destination()
-
-
-def _print_review_skill_status(result: Mapping[str, str]) -> None:
-    print(json.dumps(dict(result), sort_keys=True))
-
-
-def _cmd_install_review(args: argparse.Namespace) -> int:
     try:
-        result = install_review_skill(_review_skill_path(args), force=args.force)
-    except (OSError, ValueError) as err:
-        print(f"roundtable install-review: {err}", file=sys.stderr)
+        if record:
+            _startup_update(record)
+        return args.func(args)
+    finally:
+        stack.close()
+
+
+def _require_expected_skill_version(args: argparse.Namespace) -> bool:
+    expected = getattr(args, "expected_version", None)
+    if expected is None or expected == __version__:
+        return True
+    print(
+        f"roundtable skill: runtime-mismatch (expected {expected}, running {__version__})",
+        file=sys.stderr,
+    )
+    return False
+
+
+def _cmd_plan_review(args: argparse.Namespace) -> int:
+    if not _require_expected_skill_version(args):
         return EXIT_ERROR
-    _print_review_skill_status(result)
-    return EXIT_CLEAN
-
-
-def _cmd_status_review(args: argparse.Namespace) -> int:
-    _print_review_skill_status(review_skill_status(_review_skill_path(args)))
-    return EXIT_CLEAN
-
-
-def _cmd_uninstall_review(args: argparse.Namespace) -> int:
     try:
-        result = uninstall_review_skill(_review_skill_path(args), force=args.force)
-    except (OSError, ValueError) as err:
-        print(f"roundtable uninstall-review: {err}", file=sys.stderr)
+        command = plan_review(args)
+    except ValueError as err:
+        print(f"plan_review: {err}", file=sys.stderr)
+        return 2
+    print(json.dumps({"argv": command}, ensure_ascii=False, separators=(",", ":")))
+    return EXIT_CLEAN
+
+
+def _cmd_brief_verdict(args: argparse.Namespace) -> int:
+    if not _require_expected_skill_version(args):
         return EXIT_ERROR
-    _print_review_skill_status(result)
+    try:
+        brief = build_verdict_brief(Path(args.session))
+    except ValueError as err:
+        print(f"brief_verdict: {err}", file=sys.stderr)
+        return 2
+    print(json.dumps(brief, ensure_ascii=False, separators=(",", ":")))
     return EXIT_CLEAN
 
 
@@ -2400,7 +2918,12 @@ def build_parser() -> argparse.ArgumentParser:
     ip = sub.add_parser(
         "inputs", help="Preview the diff and context a review would use (no AI, no changes)"
     )
-    ip.add_argument("repo", help="path to the local repo checkout to review")
+    ip.add_argument(
+        "repo",
+        nargs="?",
+        default=None,
+        help="local repo to preview (default: current directory; omit with --pr)",
+    )
     ip.add_argument(
         "--base-branch",
         default=None,
@@ -2409,7 +2932,7 @@ def build_parser() -> argparse.ArgumentParser:
     ip.add_argument(
         "--pr",
         default=None,
-        help="ADO PR URL or numeric id (PR mode; auth via your 'az login', or a "
+        help="full provider PR URL (PR mode; auth via your 'az login', or a "
         "PAT in ROUNDTABLE_ADO_PAT/AZURE_DEVOPS_PAT)",
     )
     ip.set_defaults(func=_cmd_inputs)
@@ -2420,9 +2943,10 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "modes:\n"
-            "  local      review [repo]             review the working tree (repo: current dir)\n"
-            "  PR by URL  review --pr <url>         find or clone the repo, then review the PR\n"
-            "  PR by id   review <repo> --pr <id>   review the PR from an existing local clone\n"
+            "  local      review [repo]             review the clean committed branch diff\n"
+            "  PR by URL  review --pr <url>         acquire and review the exact PR commits\n"
+            "\nAll reviews execute in a detached Roundtable-managed snapshot. Local staged,\n"
+            "unstaged, and untracked changes are rejected; ignored files are allowed.\n"
         ),
     )
     rv.add_argument(
@@ -2439,8 +2963,8 @@ def build_parser() -> argparse.ArgumentParser:
     rv.add_argument(
         "--pr",
         default=None,
-        help="review a PR instead of the working tree. A full ADO URL finds/clones "
-        "the repo automatically; a numeric id needs the matching local repo. Auth: "
+        help="review a PR instead of the committed local branch. Supply its full provider "
+        "URL; no local checkout participates. Auth: "
         "'az login' or a PAT in ROUNDTABLE_ADO_PAT/AZURE_DEVOPS_PAT",
     )
     rv.add_argument(
@@ -2472,8 +2996,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--input-from",
         default=None,
         metavar="SESSION_DIR",
-        help="replay a complete prior session from its recorded commit and workspace "
-        "context; cannot be combined with repo, --pr, or --base-branch",
+        help="replay a complete current-schema session from its recorded managed "
+        "snapshot; older schemas require a full review and cannot be combined with "
+        "repo, --pr, or --base-branch",
+    )
+    rv.add_argument(
+        "--since-review",
+        default=None,
+        metavar="SESSION_DIR",
+        help="review only net changes since a current-schema completed review; older "
+        "schemas require a full review, and this cannot be combined with --input-from",
     )
     rv.add_argument(
         "--dump-prompts",
@@ -2564,14 +3096,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Review an exact historic diff, then publish it through a draft PR",
         description=(
             "Review an exact cumulative PR or commit snapshot before any remote mutation. "
-            "After the review completes, push exact-SHA scratch refs, create an "
+            "After the review completes, stage guarded exact-SHA scratch refs, create an "
             "evaluation-only draft PR, and publish the saved findings. Source and "
             "generated PR descriptions are not exposed to reviewers."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "remote side effects:\n"
-            "  - pushes two refs under refs/heads/roundtable/eval/<name>/\n"
+            "  - creates two guarded refs under refs/heads/roundtable/eval/<name>/\n"
             "  - creates an always-draft PR with no auto-complete or work-item changes\n"
             "  - posts the saved findings using the bundle's default severity threshold\n"
         ),
@@ -2594,7 +3126,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ep.add_argument(
         "--repo",
-        help="with commit inputs: local repo path or Azure DevOps clone URL",
+        help="with commit inputs: full provider repository URL",
     )
     ep.add_argument(
         "--at-commit",
@@ -2603,8 +3135,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ep.add_argument(
         "--base",
-        metavar="SHA_OR_REF",
-        help="with --from-commit: explicit cumulative diff base",
+        metavar="SHA",
+        help="with --from-commit: explicit cumulative diff base commit",
     )
     ep.add_argument(
         "--name",
@@ -2662,7 +3194,7 @@ def build_parser() -> argparse.ArgumentParser:
     ec.add_argument(
         "--repo",
         required=True,
-        help="local repo path or Azure DevOps clone URL",
+        help="full provider repository URL",
     )
     cleanup_scope = ec.add_mutually_exclusive_group(required=True)
     cleanup_scope.add_argument(
@@ -2785,9 +3317,13 @@ def build_parser() -> argparse.ArgumentParser:
             "severity",
             "category",
             "agent",
+            "reviewScope",
         ),
     )
     query.add_argument("--format", choices=("table", "json"), default="table")
+    query.add_argument(
+        "--review-scope", choices=("all", "full", "incremental", "legacy"), default="all"
+    )
     query.set_defaults(func=_cmd_adoption_query)
 
     report = adoption_commands.add_parser(
@@ -2797,6 +3333,9 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--input", required=True, help="collected JSONL file")
     report.add_argument("--out", required=True, help="output HTML file")
     report.add_argument("--open", action="store_true", help="open the report after writing it")
+    report.add_argument(
+        "--review-scope", choices=("all", "full", "incremental", "legacy"), default="all"
+    )
     report.set_defaults(func=_cmd_adoption_report)
 
     retry = adoption_commands.add_parser(
@@ -2902,15 +3441,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="override the feed simple-index URL; default from env/workspace/user settings",
     )
-    up.add_argument(
+    up_modes = up.add_mutually_exclusive_group()
+    up_modes.add_argument(
         "--list", action="store_true", help="list the versions available at the source and exit"
     )
-    up.add_argument(
+    up_modes.add_argument(
         "--check",
         action="store_true",
         help="check whether a newer version is published (exit non-zero if behind); installs nothing",
     )
-    up.add_argument(
+    up_modes.add_argument(
         "--dry-run",
         action="store_true",
         help="print the exact pip command that would run, without executing it",
@@ -2920,41 +3460,36 @@ def build_parser() -> argparse.ArgumentParser:
     )
     up.set_defaults(func=_cmd_update)
 
+    uninstall = sub.add_parser(
+        "uninstall",
+        help="Remove the registered user tool, Copilot plugin, and legacy Roundtable skills",
+    )
+    uninstall.add_argument("--yes", "-y", action="store_true", help="skip the removal confirmation")
+    uninstall.add_argument(
+        "--dry-run", action="store_true", help="inspect removal without mutation"
+    )
+    uninstall.set_defaults(func=_cmd_uninstall)
+
     skill = sub.add_parser(
         "skill",
-        help="Manage the optional user-scoped Roundtable review skill",
+        help="Run helpers used by the installed Roundtable Copilot plugin",
     )
     skill_commands = skill.add_subparsers(dest="skill_command", required=True)
-    for command, help_text, handler in (
-        (
-            "install-review",
-            "Install the packaged Roundtable review skill for explicit user requests",
-            _cmd_install_review,
-        ),
-        (
-            "status-review",
-            "Report whether the installed Roundtable review skill is absent, current, stale, or diverged",
-            _cmd_status_review,
-        ),
-        (
-            "uninstall-review",
-            "Remove the installed Roundtable review skill",
-            _cmd_uninstall_review,
-        ),
-    ):
-        skill_parser = skill_commands.add_parser(command, help=help_text)
-        skill_parser.add_argument(
-            "--destination",
-            default=None,
-            help="override the skill directory (default: ~/.copilot/skills/roundtable-review)",
-        )
-        if command != "status-review":
-            skill_parser.add_argument(
-                "--force",
-                action="store_true",
-                help="overwrite or remove a locally modified installation",
-            )
-        skill_parser.set_defaults(func=handler)
+
+    plan_review_parser = skill_commands.add_parser(
+        "plan-review",
+        help="Validate an explicit review request and print its exact runtime argv",
+    )
+    add_plan_review_arguments(plan_review_parser)
+    plan_review_parser.set_defaults(func=_cmd_plan_review)
+
+    brief_verdict_parser = skill_commands.add_parser(
+        "brief-verdict",
+        help="Extract an actionability brief from a completed review session",
+    )
+    brief_verdict_parser.add_argument("--expected-version")
+    brief_verdict_parser.add_argument("session")
+    brief_verdict_parser.set_defaults(func=_cmd_brief_verdict)
 
     dc = sub.add_parser(
         "doctor",
@@ -3027,7 +3562,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"roundtable: {err}", file=sys.stderr)
         return EXIT_ERROR
     args = parser.parse_args(argv)
-    return args.func(args)
+    return _dispatch_with_updates(args) if _startup_update_eligible(args) else args.func(args)
 
 
 if __name__ == "__main__":

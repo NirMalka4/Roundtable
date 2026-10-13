@@ -104,6 +104,7 @@ def review_toggles(args: Any) -> tuple[EffectiveParam, ...]:
             "base_branch",
             "pr",
             "input_from",
+            "since_review",
             "session_reuse",
             "dump_prompts",
             "dry_run",

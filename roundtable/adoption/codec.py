@@ -1,4 +1,4 @@
-"""Strict Azure DevOps v1 adoption wire codec."""
+"""Strict, version-specific Azure DevOps adoption wire codecs."""
 
 from __future__ import annotations
 
@@ -13,9 +13,22 @@ class AdoV1Codec:
 
     def encode(self, record: AdoptionRecord) -> bytes:
         if record.provider != self.provider or record.schema_version != self.version:
-            raise ValueError("ADO v1 codec requires an azure_devops schema-version 1 record")
+            raise ValueError(
+                f"ADO v{self.version} codec requires an azure_devops schema-version {self.version} record"
+            )
         return canonical_record(record)
 
     def decode(self, payload: bytes | str) -> AdoptionRecord:
         raw = payload.decode("utf-8") if isinstance(payload, bytes) else payload
-        return AdoptionRecord.from_dict(json.loads(raw))
+        record = AdoptionRecord.from_dict(json.loads(raw))
+        if record.schema_version != self.version:
+            raise ValueError(
+                f"ADO v{self.version} codec requires an azure_devops schema-version {self.version} record"
+            )
+        return record
+
+
+class AdoV2Codec(AdoV1Codec):
+    """V2 adds a validated reviewScope; all other canonical encoding rules stay shared."""
+
+    version = 2

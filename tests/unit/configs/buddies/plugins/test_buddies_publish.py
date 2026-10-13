@@ -202,16 +202,18 @@ def test_thread_is_direct_grounded_and_free_of_review_bookkeeping(claim: dict[st
     assert result is not None
     body = _thread(result)
     remediation = _example("taintcheck")["findings"][0]["remediation"]
+    rationale = remediation["rationale"]
+    proposal = remediation["proposal"]
     illustration = remediation["illustration"].strip()
     assert "## 🛡️ User input reaches an unparameterized search query" in body
-    assert "### Issue" in body
     assert illustration in body
     assert "### Suggested remediation" in body
-    assert f"{remediation['rationale']} {remediation['proposal']}" in body
+    assert rationale in body
+    assert proposal not in body
     assert "**Rationale**" not in body
     assert "**Proposal**" not in body
-    assert "**Support**" in body
-    assert "The sink accepts a parameter object." in body
+    assert "**Support**" not in body
+    assert "The sink accepts a parameter object." not in body
     assert remediation["checks"][0]["observation"] not in body
     assert "```suggestion" not in body
     assert "not verified by Judge" not in body
@@ -221,12 +223,11 @@ def test_thread_is_direct_grounded_and_free_of_review_bookkeeping(claim: dict[st
     assert "**Why this works**" not in body
     assert "**Checks**" not in body
     assert (
-        body.index("### Issue")
+        body.index(claim["reason"])
         < body.index("**Grounding**")
         < body.index("### Suggested remediation")
-        < body.index(f"{remediation['rationale']} {remediation['proposal']}")
+        < body.index(rationale)
         < body.index(illustration)
-        < body.index("**Support**")
     )
 
 
@@ -237,8 +238,29 @@ def test_general_thread_uses_plain_fence_not_apply_change(claim: dict[str, Any])
     assert "```\n" in body
 
 
-def test_accepted_draft_renders_limitations_and_an_ordinary_fence(
+@pytest.mark.parametrize(
+    ("limitations", "expected"),
+    (
+        (
+            ["The shared ownership boundary is unresolved."],
+            "**Caveat:** The shared ownership boundary is unresolved.",
+        ),
+        (
+            [
+                "The shared ownership boundary is unresolved.",
+                "Confirm the deployment order with the service owner.",
+            ],
+            (
+                "**Caveats:** The shared ownership boundary is unresolved. "
+                "Confirm the deployment order with the service owner."
+            ),
+        ),
+    ),
+)
+def test_accepted_draft_renders_compact_caveats_and_an_ordinary_fence(
     claim: dict[str, Any],
+    limitations: list[str],
+    expected: str,
 ) -> None:
     reviewer = _example("taintcheck")
     reviewer["findings"][0]["remediation"] = {
@@ -247,18 +269,22 @@ def test_accepted_draft_renders_limitations_and_an_ordinary_fence(
         "illustration": "Query(sql, new { searchTerm });",
         "language": "csharp",
         "checks": _checks(),
-        "limitations": ["The shared ownership boundary is unresolved."],
+        "limitations": limitations,
     }
     body = _thread(_project([claim], reviewers={"taintcheck": reviewer}))
     assert "### Suggested remediation" in body
-    assert "**Known limitations**" in body
     remediation = reviewer["findings"][0]["remediation"]
-    assert f"{remediation['rationale']} {remediation['proposal']}" in body
+    assert remediation["rationale"] in body
+    assert remediation["proposal"] not in body
     assert "**Rationale**" not in body
     assert "**Proposal**" not in body
+    assert "**Support**" not in body
+    assert "**Known limitations**" not in body
+    assert expected in body
+    assert all(f"- {limitation}" not in body for limitation in limitations)
     assert "```csharp" in body
     assert "```suggestion" not in body
-    assert body.index("**Support**") < body.index("**Known limitations**")
+    assert body.index(remediation["rationale"]) < body.index("```csharp") < body.index(expected)
 
 
 @pytest.mark.parametrize(
@@ -297,10 +323,29 @@ def test_withheld_or_unavailable_adjudication_omits_only_remediation(
         include_scout=include_scout,
     )
     body = _thread(result)
-    assert "### Issue" in body
     assert claim["reason"] in body
     assert "Suggested remediation" not in body
     assert "withhold" not in body.lower()
+
+
+def test_dispositions_use_distinct_issue_headings(
+    claim: dict[str, Any],
+) -> None:
+    unresolved = {
+        **claim,
+        "disposition": "insufficient_evidence",
+        "severity": "medium",
+        "evidence": [],
+    }
+
+    upheld_heading = next(
+        line for line in _thread(_project([claim])).splitlines() if line.startswith("### ")
+    )
+    unresolved_heading = next(
+        line for line in _thread(_project([unresolved])).splitlines() if line.startswith("### ")
+    )
+
+    assert upheld_heading != unresolved_heading
 
 
 def test_dismissed_claim_is_not_published(claim: dict[str, Any]) -> None:
@@ -335,7 +380,8 @@ def test_primary_source_controls_anchor_and_remediation(claim: dict[str, Any]) -
     )
     assert result.all_findings[0].file_path == "src/other.cs"
     body = _thread(result)
-    assert "Use the bounded helper at the primary call site." in body
+    assert "The bounded helper removes the duplicated decision at its owner." in body
+    assert "Use the bounded helper at the primary call site." not in body
     assert "Taint Check (TC-01)" in body
     assert "Smell Check (SC-01)" in body
 
@@ -348,30 +394,102 @@ def test_invalid_primary_source_does_not_fall_back_to_a_remediation(
     assert "Suggested remediation" not in body
 
 
-def test_stable_identity_changes_with_wording_primary_source_and_payload(
+def test_stable_identity_changes_with_visible_thread_content_and_publication_state(
     claim: dict[str, Any],
 ) -> None:
     original = _project([claim]).all_findings[0].stable_hash
     reworded = _project([{**claim, "reason": "Different reason."}]).all_findings[0].stable_hash
-    reviewer = _example("taintcheck")
-    reviewer["findings"][0]["remediation"]["illustration"] += "\n// changed"
-    repayloaded = _project([claim], reviewers={"taintcheck": reviewer}).all_findings[0].stable_hash
-    rerationalized = _example("taintcheck")
-    rerationalized["findings"][0]["remediation"]["rationale"] = "A different grounded rationale."
-    rationale_hash = (
-        _project([claim], reviewers={"taintcheck": rerationalized}).all_findings[0].stable_hash
-    )
-    changed_decision = _decisions([claim])
-    changed_decision[0]["reason"] = "A different evidence-derived reason."
-    decision_hash = _project([claim], decisions=changed_decision).all_findings[0].stable_hash
-    changed_evidence = _decisions([claim])
-    changed_evidence[0]["evidence"][0]["observation"] = "A different visible observation."
-    evidence_hash = _project([claim], decisions=changed_evidence).all_findings[0].stable_hash
-    withheld = copy.deepcopy(changed_decision)
+    visible_hashes = []
+    for field, value in (
+        ("rationale", "A different grounded rationale."),
+        ("illustration", "Query(sql, new { searchTerm });\n// changed"),
+        ("language", "sql"),
+        ("limitations", ["Confirm the generated query plan before rollout."]),
+    ):
+        reviewer = _example("taintcheck")
+        reviewer["findings"][0]["remediation"][field] = value
+        visible_hashes.append(
+            _project([claim], reviewers={"taintcheck": reviewer}).all_findings[0].stable_hash
+        )
+    withheld = _decisions([claim])
     withheld[0]["decision"] = "withhold"
     withheld_hash = _project([claim], decisions=withheld).all_findings[0].stable_hash
-    assert decision_hash == original
-    assert len({original, reworded, repayloaded, rationale_hash, evidence_hash, withheld_hash}) == 6
+    assert all(changed != original for changed in [reworded, *visible_hashes, withheld_hash])
+
+
+def test_stable_identity_ignores_hidden_remediation_qualification_fields(
+    claim: dict[str, Any],
+) -> None:
+    original = _project([claim]).all_findings[0].stable_hash
+
+    reviewer = _example("taintcheck")
+    reviewer["findings"][0]["remediation"]["proposal"] = "A different hidden proposal."
+    proposal_hash = (
+        _project([claim], reviewers={"taintcheck": reviewer}).all_findings[0].stable_hash
+    )
+
+    reviewer = _example("taintcheck")
+    reviewer["findings"][0]["remediation"]["checks"][0]["observation"] = (
+        "A different hidden reviewer check."
+    )
+    checks_hash = _project([claim], reviewers={"taintcheck": reviewer}).all_findings[0].stable_hash
+
+    changed_reason = _decisions([claim])
+    changed_reason[0]["reason"] = "A different hidden qualification reason."
+    reason_hash = _project([claim], decisions=changed_reason).all_findings[0].stable_hash
+
+    changed_evidence = _decisions([claim])
+    changed_evidence[0]["evidence"][0]["observation"] = "Different hidden support evidence."
+    evidence_hash = _project([claim], decisions=changed_evidence).all_findings[0].stable_hash
+
+    assert {proposal_hash, checks_hash, reason_hash, evidence_hash} == {original}
+
+
+@pytest.mark.parametrize(
+    ("field", "original", "normalized_equivalent"),
+    (
+        (
+            "rationale",
+            "Keep user input outside the query grammar.",
+            "  Keep  user input\n outside the query grammar.  ",
+        ),
+        (
+            "language",
+            "csharp",
+            " \r\n csharp \t ",
+        ),
+        (
+            "illustration",
+            "Query(sql, new { searchTerm });",
+            "\r\nQuery(sql, new { searchTerm });\r\n\r\n",
+        ),
+        (
+            "limitations",
+            ["Confirm deployment ordering with the service owner."],
+            [" \r\n Confirm  deployment ordering\nwith the service owner. \t "],
+        ),
+    ),
+)
+def test_stable_identity_ignores_invisible_remediation_normalization(
+    claim: dict[str, Any],
+    field: str,
+    original: str | list[str],
+    normalized_equivalent: str | list[str],
+) -> None:
+    reviewer = _example("taintcheck")
+    reviewer["findings"][0]["remediation"][field] = original
+    original_result = _project([claim], reviewers={"taintcheck": reviewer})
+
+    normalized = copy.deepcopy(reviewer)
+    normalized["findings"][0]["remediation"][field] = normalized_equivalent
+    normalized_result = _project([claim], reviewers={"taintcheck": normalized})
+
+    original_thread = _thread(original_result).split("\n\n", 1)[1]
+    normalized_thread = _thread(normalized_result).split("\n\n", 1)[1]
+    assert normalized_thread == original_thread
+    assert (
+        normalized_result.all_findings[0].stable_hash == original_result.all_findings[0].stable_hash
+    )
 
 
 def test_summary_derives_basis_and_preserves_judge_summary(claim: dict[str, Any]) -> None:

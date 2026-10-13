@@ -71,7 +71,7 @@ class EvaluationOutcome:
 
 
 ReviewOperation = Callable[[EvaluationRevision], EvaluationReview]
-PushOperation = Callable[[EvaluationRevision, str, str], None]
+StageOperation = Callable[[EvaluationRevision, str, str], None]
 CreateOperation = Callable[
     [EvaluationRevision, str, str, EvaluationReview],
     DraftPullRequest,
@@ -207,31 +207,22 @@ def run_teardown(
 
 
 def ensure_commit_present(repo: Path, sha: str) -> None:
-    """Ensure an exact commit object is available before diffing or pushing it."""
+    """Verify an exact commit was acquired before worktree creation."""
     present = _run_git(["cat-file", "-e", f"{sha}^{{commit}}"], str(repo), check=False)
-    if present.ok:
-        return
-    fetched = _run_git(["fetch", "origin", sha], str(repo), timeout=300.0, check=False)
-    if not fetched.ok:
-        raise EvaluationError(f"commit {sha} is unavailable from origin: {fetched.stderr.strip()}")
-    _run_git(["cat-file", "-e", f"{sha}^{{commit}}"], str(repo))
+    if not present.ok:
+        raise EvaluationError(f"commit {sha} was not acquired before evaluation")
 
 
 def resolve_commit(repo: Path, value: str) -> str:
-    """Resolve a local commit-ish, fetching the exact value from origin on a miss."""
+    """Resolve a previously acquired local commit without fallback network access."""
     resolved = _run_git(
         ["rev-parse", f"{value}^{{commit}}"],
         str(repo),
         check=False,
     )
-    if resolved.ok:
-        return resolved.stdout.strip()
-    fetched = _run_git(["fetch", "origin", value], str(repo), timeout=300.0, check=False)
-    if not fetched.ok:
-        raise EvaluationError(
-            f"commit {value} is unavailable from origin: {fetched.stderr.strip()}"
-        )
-    return _run_git(["rev-parse", "FETCH_HEAD^{commit}"], str(repo)).stdout.strip()
+    if not resolved.ok:
+        raise EvaluationError(f"commit {value} was not acquired before evaluation")
+    return resolved.stdout.strip()
 
 
 def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
@@ -274,16 +265,83 @@ def evaluation_refs(name: str) -> tuple[str, str]:
     return f"{stem}/source", f"{stem}/base"
 
 
-def push_exact_refs(
+def stage_evaluation_refs(
     revision: EvaluationRevision,
     source_ref: str,
     target_ref: str,
-    *,
-    repo_path: Path,
 ) -> None:
-    """Push exact commit objects to disposable evaluation refs without force."""
-    for sha, ref in ((revision.base_sha, target_ref), (revision.source_sha, source_ref)):
-        _run_git(["push", "origin", f"{sha}:{ref}"], str(repo_path), timeout=120.0)
+    """Create both guarded evaluation refs through one ADO REST refs operation.
+
+    Existing refs are never overwritten. If Azure DevOps reports a partial
+    application, every successfully created ref is deleted before failure returns.
+    """
+    source_ref = ensure_evaluation_ref(source_ref)
+    target_ref = ensure_evaluation_ref(target_ref)
+    expected = {
+        target_ref: revision.base_sha,
+        source_ref: revision.source_sha,
+    }
+    authorization = _resolve_ado_authorization("ADO evaluation ref staging")
+    endpoint = f"{_git_api_root(revision.repository)}/refs?api-version=7.1"
+    body = _ado_json(
+        endpoint,
+        operation="ADO evaluation ref staging",
+        method="POST",
+        payload=[
+            {
+                "name": ref,
+                "oldObjectId": "0" * 40,
+                "newObjectId": sha,
+            }
+            for ref, sha in expected.items()
+        ],
+        authorization=authorization,
+    )
+    results = {
+        str(entry.get("name") or ""): entry
+        for entry in body.get("value") or ()
+        if isinstance(entry, dict)
+    }
+    created = [ref for ref in expected if bool((results.get(ref) or {}).get("success", False))]
+    failed = [ref for ref in expected if ref not in created]
+    if not failed:
+        return
+
+    rollback_failure = ""
+    if created:
+        rollback = _ado_json(
+            endpoint,
+            operation="ADO evaluation ref staging rollback",
+            method="POST",
+            payload=[
+                {
+                    "name": ref,
+                    "oldObjectId": expected[ref],
+                    "newObjectId": "0" * 40,
+                }
+                for ref in created
+            ],
+            authorization=authorization,
+        )
+        rollback_results = {
+            str(entry.get("name") or ""): entry
+            for entry in rollback.get("value") or ()
+            if isinstance(entry, dict)
+        }
+        not_rolled_back = [
+            ref
+            for ref in created
+            if not bool((rollback_results.get(ref) or {}).get("success", False))
+        ]
+        if not_rolled_back:
+            rollback_failure = f"; rollback failed for {', '.join(not_rolled_back)}"
+    reasons = ", ".join(
+        f"{ref}: {(results.get(ref) or {}).get('updateStatus') or 'missing result'}"
+        for ref in failed
+    )
+    raise EvaluationError(
+        f"ADO evaluation ref staging was incomplete ({reasons}){rollback_failure}"
+    )
 
 
 def _draft_description(revision: EvaluationRevision, review: EvaluationReview) -> str:
@@ -313,19 +371,7 @@ def _git_api_root(repo: EvaluationRepository) -> str:
     return f"{base_url}/{project}/_apis/git/repositories/{repository}"
 
 
-def _ado_json(
-    endpoint: str,
-    *,
-    operation: str,
-    method: str = "GET",
-    payload: object | None = None,
-    timeout: float = 30.0,
-) -> dict:
-    """Call one ADO REST endpoint with the configured credential.
-
-    Credentials are resolved per call so a long teardown cannot outlive a token it
-    captured up front.
-    """
+def _resolve_ado_authorization(operation: str) -> str:
     facade = sys.modules.get("roundtable.evaluation")
     auth_resolver = getattr(facade, "ado_auth_header", ado_auth_header)
     auth_header = auth_resolver()
@@ -334,6 +380,30 @@ def _ado_json(
             f"{operation} requires ADO credentials. Set ROUNDTABLE_ADO_PAT "
             "(or AZURE_DEVOPS_PAT), or sign in with 'az login'."
         )
+    return auth_header
+
+
+def _redact_authorization(message: str, authorization: str) -> str:
+    safe = message.replace(authorization, "***")
+    _scheme, separator, credential = authorization.partition(" ")
+    return safe.replace(credential, "***") if separator and credential else safe
+
+
+def _ado_json(
+    endpoint: str,
+    *,
+    operation: str,
+    method: str = "GET",
+    payload: object | None = None,
+    timeout: float = 30.0,
+    authorization: str | None = None,
+) -> dict:
+    """Call one ADO REST endpoint with the configured credential.
+
+    Credentials are resolved per call so a long teardown cannot outlive a token it
+    captured up front.
+    """
+    auth_header = authorization or _resolve_ado_authorization(operation)
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(
         endpoint,
@@ -343,14 +413,24 @@ def _ado_json(
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8"))
+            try:
+                body = json.loads(response.read().decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise EvaluationError(f"{operation} returned an invalid JSON response") from None
+            if not isinstance(body, dict):
+                raise EvaluationError(f"{operation} returned a non-object JSON response")
+            return body
     except urllib.error.HTTPError as err:  # pragma: no cover - network
-        raise EvaluationError(f"{operation} failed (HTTP {err.code}): {err.reason}") from err
-    except TimeoutError as err:  # pragma: no cover - network
+        reason = _redact_authorization(str(err.reason), auth_header)
+        raise EvaluationError(f"{operation} failed (HTTP {err.code}): {reason}") from None
+    except urllib.error.URLError as err:  # pragma: no cover - network
+        reason = _redact_authorization(str(err.reason), auth_header)
+        raise EvaluationError(f"{operation} failed: {reason}") from None
+    except TimeoutError:  # pragma: no cover - network
         raise EvaluationError(
             f"{operation} timed out after {timeout:.0f}s. Azure DevOps may still have "
             "applied it; re-run to confirm."
-        ) from err
+        ) from None
 
 
 def list_evaluation_refs(
@@ -486,14 +566,14 @@ def run_evaluation(
     *,
     name: str,
     review: ReviewOperation,
-    push: PushOperation,
+    stage: StageOperation,
     create: CreateOperation,
     publish: PublishOperation,
 ) -> EvaluationOutcome:
     """Review first, then create the exact-SHA draft and publish the saved result."""
     source_ref, target_ref = evaluation_refs(name)
     reviewed = review(revision)
-    push(revision, source_ref, target_ref)
+    stage(revision, source_ref, target_ref)
     draft = create(revision, source_ref, target_ref, reviewed)
     publish_exit_code = publish(reviewed.session_dir, draft.url)
     return EvaluationOutcome(
@@ -524,10 +604,10 @@ __all__ = [
     "evaluation_refs",
     "find_evaluation_pull_requests",
     "list_evaluation_refs",
-    "push_exact_refs",
     "resolve_commit",
     "run_evaluation",
     "run_teardown",
+    "stage_evaluation_refs",
     "sweep_names",
     "teardown_targets",
     "validate_pr_checkpoint",

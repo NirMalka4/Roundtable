@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
@@ -59,6 +61,33 @@ def _schema_evidence(config: Configuration, relpath: str | None) -> dict[str, An
     }
 
 
+def _tool_policy_evidence(policy: object) -> dict[str, Any] | None:
+    if policy is None:
+        return None
+    evidence: dict[str, Any] = {}
+    powershell = getattr(policy, "powershell", None)
+    if powershell is not None:
+        evidence["powershell"] = {
+            "invocationCapSeconds": powershell.invocation_cap_seconds,
+            "detachedAllowed": powershell.detached_allowed,
+        }
+    read_powershell = getattr(policy, "read_powershell", None)
+    if read_powershell is not None:
+        evidence["readPowershell"] = {
+            "pollCapSeconds": read_powershell.poll_cap_seconds,
+        }
+    return evidence
+
+
+def _delivery_declaration(root: Path) -> dict[str, Any]:
+    document = yaml.safe_load((root / "agent_graph.yaml").read_text(encoding="utf-8")) or {}
+    if "publisher" in document:
+        return {"field": "publisher", "legacy": False}
+    if "sink" in document:
+        return {"field": "sink", "legacy": True}
+    return {"field": "default", "legacy": False}
+
+
 def inspect(config_arg: str, agent_key: str | None = None) -> dict[str, Any]:
     root = resolve_bundle(config_arg)
     config = Configuration.from_file(root)
@@ -68,6 +97,14 @@ def inspect(config_arg: str, agent_key: str | None = None) -> dict[str, Any]:
 
     entries = [entry for entry in config.entries if agent_key is None or entry.key == agent_key]
     depended_on = {edge.source for entry in config.entries for edge in entry.forward_edges}
+    downstream = {
+        entry.key: [
+            consumer.key
+            for consumer in config.entries
+            if entry.key in {edge.source for edge in consumer.forward_edges}
+        ]
+        for entry in config.entries
+    }
     finding_nodes = finding_producing_agent_keys(config=config)
     gates = load_gate_registry(config.root / "gates.yaml")
     specs = mcp_server_specs()
@@ -77,9 +114,26 @@ def inspect(config_arg: str, agent_key: str | None = None) -> dict[str, Any]:
             "identity": config.identity,
             "root": str(config.root),
             "fingerprint": config.fingerprint,
+            "executor": config.executor,
+            "publisher": config.publisher,
+            "publisherDeclaration": _delivery_declaration(config.root),
+            "sinkCardinality": config.sink_cardinality,
+            "publishing": {
+                "defaultMinSeverity": config.publishing.default_min_severity,
+            },
+            "plugins": list(config.plugins),
             "domainValues": (
                 config.domain_values.to_dict() if config.domain_values is not None else None
             ),
+        },
+        "capabilityEvidence": {
+            "mode": "static",
+            "authenticated": False,
+            "sources": [
+                "roundtable.engine.NODE_HANDLERS",
+                "roundtable.capabilities.runtime_inventory",
+                "roundtable.mcp.mcp_servers",
+            ],
         },
         "registeredNodeKinds": sorted(NODE_HANDLERS),
         "declaredModels": sorted(
@@ -98,15 +152,23 @@ def inspect(config_arg: str, agent_key: str | None = None) -> dict[str, Any]:
             {
                 "key": entry.key,
                 "kind": entry.kind,
+                "model": entry.model,
+                "reasoningEffort": entry.reasoning_effort,
+                "timeoutSeconds": entry.timeout_seconds,
                 "edges": [
                     {"from": edge.source, "required": edge.required} for edge in entry.forward_edges
                 ],
-                "sink": entry.key not in depended_on,
+                "downstream": downstream[entry.key],
+                "graphSink": entry.key not in depended_on,
+                "terminal": entry.terminal,
                 "findingProducer": entry.key in finding_nodes,
                 "schema": _schema_evidence(config, entry.output_schema),
-                "ovgGates": [gate["gate"] for gate in (entry.ovg_gates or ())],
-                "mcp": [binding.server for binding in entry.mcp],
+                "ovgGates": list(entry.ovg_gates or ()),
+                "mcp": [
+                    {"server": binding.server, "usage": binding.usage} for binding in entry.mcp
+                ],
                 "tools": list(entry.tools) if entry.tools is not None else None,
+                "toolPolicy": _tool_policy_evidence(entry.tool_policy),
             }
             for entry in entries
         ],
@@ -139,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
         config = payload["configuration"]
         print(f"{config['identity']['name']}  {config['root']}  {config['fingerprint']}")
         for node in payload["nodes"]:
-            print(f"{node['key']}: kind={node['kind']} sink={node['sink']}")
+            print(f"{node['key']}: kind={node['kind']} sink={node['graphSink']}")
     return 0
 
 
