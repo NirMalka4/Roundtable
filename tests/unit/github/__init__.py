@@ -1,0 +1,1 @@
+"""Offline GitHub adapter tests."""

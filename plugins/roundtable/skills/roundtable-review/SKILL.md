@@ -1,6 +1,6 @@
 ---
 name: roundtable-review
-description: Run an explicitly requested code review of an Azure DevOps PR or committed local branch diff, replay a complete frozen Roundtable session, or interpret a saved completed Roundtable verdict. Use for "review the code in this PR", "review my committed branch", or "replay this frozen review". Routes one review through Buddies. Do NOT use for reading, triaging, replying to, resolving, or implementing PR comments and reviewer feedback, including Roundtable-posted threads; those tasks do not request a new code review. Also exclude PR administration, evaluation-only drafts (roundtable-evaluation-pr), skill authoring (authoring-skills), Roundtable agent/config authoring (roundtable-agent-forge, roundtable-add-agent, roundtable-add-config), static file/module/function review, and routine implementation self-checks.
+description: Run an explicitly requested code review of an Azure DevOps or GitHub.com PR or committed local branch diff, replay a complete frozen Roundtable session, or interpret a saved completed Roundtable verdict. Use for "review the code in this PR", "review my committed branch", or "replay this frozen review". Routes one review through Buddies. Do NOT use for reading, triaging, replying to, resolving, or implementing PR comments and reviewer feedback, including Roundtable-posted threads; those tasks do not request a new code review. Also exclude PR administration, evaluation-only drafts (roundtable-evaluation-pr), skill authoring (authoring-skills), Roundtable agent/config authoring (roundtable-agent-forge, roundtable-add-agent, roundtable-add-config), static file/module/function review, and routine implementation self-checks.
 ---
 
 # Roundtable review
@@ -17,8 +17,9 @@ If the requested action is ambiguous, clarify it before executing.
 ## Workflow
 
 1. Translate the request into one supported mode:
-   - full Azure DevOps PR URL, passed as
-     `roundtable review --pr <full-azure-devops-pr-url>`;
+   - full Azure DevOps or GitHub.com PR URL, passed as
+     `roundtable review --pr <full-provider-pr-url>` (GitHub:
+     `https://github.com/contoso/ExampleRepo/pull/42`);
    - clean local repository, optionally with an explicit base ref, reviewing committed
      `base...HEAD` as `roundtable review [local-path]` after Roundtable resolves the
      default base when omitted;

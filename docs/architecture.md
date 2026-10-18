@@ -1,7 +1,7 @@
 # Architecture
 
 Roundtable has a generic graph runtime, review-domain applications, one shipped
-LLM adapter, and one shipped platform adapter. A `Configuration` is explicit
+LLM adapter, and two shipped platform adapters. A `Configuration` is explicit
 input to the engine; the engine does not read ambient configuration or branch on
 a provider name.
 
@@ -18,6 +18,7 @@ flowchart TB
     Inputs[inputs, workspace, replay]
     Providers[repository provider contracts]
     ADO[Azure DevOps adapter]
+    GitHub[GitHub.com adapter]
     Context[context and MCP preparation]
     Engine[engine scheduler and node handlers]
     Backend[backend contract]
@@ -41,6 +42,7 @@ flowchart TB
     ReviewApp --> Inputs
     Inputs --> Providers
     Providers --> ADO
+    Providers --> GitHub
     ReviewApp --> Context
     Context --> Engine
     Graph --> Engine
@@ -55,6 +57,7 @@ flowchart TB
     Persistence --> Reporting
     ReviewApp --> Delivery
     Delivery --> ADO
+    Delivery --> GitHub
     ReviewApp --> Adoption
     Adoption --> ADO
     User --> Evaluation
@@ -64,8 +67,9 @@ flowchart TB
 The arrows distinguish contracts from implementations. `roundtable.backend`,
 `roundtable.providers`, `roundtable.delivery`, `roundtable.adoption`, and the
 core of `roundtable.evaluation` define separate extension boundaries. Copilot is
-the only production backend; the mock is deterministic. Azure DevOps is the only
-repository, publication, adoption, and evaluation implementation.
+the only production backend; the mock is deterministic. Azure DevOps and
+GitHub.com implement repository acquisition and publication. Adoption and
+evaluation are Azure DevOps-only.
 
 Configuration bundles register enrichers, extractors, validation gates,
 projectors, and reports only through `roundtable.plugins`. That facade also
@@ -131,8 +135,9 @@ sequenceDiagram
    fresh provider authorization. Both modes verify the complete reachable
    object closure before creating a network-disabled detached worktree owned by
    the leased managed store. Neutral repository identities and narrow provider
-   capabilities live in `roundtable.providers`; ADO authentication,
-   publication, adoption, and evaluation mechanics live in `roundtable.ado`.
+   capabilities live in `roundtable.providers`; platform authentication and
+   publication live in `roundtable.ado` and `roundtable.github`. ADO alone owns
+   adoption and evaluation.
 4. `roundtable.context` builds the session header, deterministic enrichments,
    corpus injection, diff statistics, and optional hints. `roundtable.capabilities`
    inventories runtime tools; `roundtable.mcp` resolves and prewarms declared MCP
@@ -167,6 +172,15 @@ sequenceDiagram
     adoption adapter separately persists scoped v2 records and applies a discovery
     label, retaining strict v1 reading/encoding/retry compatibility.
     Publication embeds that record's metadata in the executive summary.
+    `roundtable.github` instead owns GitHub REST metadata, verified RIGHT-side
+    patches, review/issue comments, run ownership, and historical retraction.
+    Its executive summary precedes findings, defaults to collapsed presentation,
+    and describes selected comments rather than claiming completed delivery.
+    Shared session reading, options, anchor values, and Markdown renderers live
+    in `roundtable.delivery`, with ADO compatibility exports. The shipped graphs
+    declare `publisher: auto`; only the CLI resolves that policy from saved PR
+    provenance and passes a `PublicationTarget`. Explicit custom/null publishers
+    and the unannotated legacy ADO default remain authoritative.
 12. Replay prefers its recorded object bundle; its remote fallback rebuilds the
     provider capability from recorded provider-neutral identity and uses the
     same remote mode. Evaluation reviews before mutation through the neutral
@@ -181,9 +195,15 @@ fallback authority. Explicit incremental review compares a named completed
 review's source tree to the new source tree while retaining the original PR
 target separately. Baseline eligibility belongs to input composition, not engine
 scheduling. Saved scope flows unchanged through the shared context header, trace,
-replay, publication, and adoption records. ADO owns freshness checks,
-pair-matched iteration anchors, and saved-run comment ownership; there is no
-global baseline selector or aggregate full-PR verdict.
+replay, publication, and adoption records. Each publication adapter owns freshness
+checks, native anchors, and saved-run comment ownership. GitHub pins `head.sha`
+and the actual live target tip, not its synthetic merge SHA or historical PR
+`base.sha`. When that PR base differs, immutable target/source comparison patches
+must match the PR patches before inline anchoring; unproven or capped patches
+fall back explicitly. Patch reads are bracketed by live-target/source freshness
+checks; historical retraction does not require live refs or comparisons.
+Fork objects use the existing exact-SHA acquisition path.
+There is no global baseline selector or aggregate full-PR verdict.
 
 ## Package responsibilities
 
@@ -209,6 +229,7 @@ global baseline selector or aggregate full-PR verdict.
 | Review domain | `roundtable.types` | Shared severity, exploitability, and verdict vocabulary helpers. |
 | Adapter | `roundtable.ado` | Azure DevOps repository provider, ephemeral Git authorization, publishing, adoption collection/recording, guarded REST evaluation refs and drafts, and cleanup. |
 | Adapter | `roundtable.ado_client` | Shared ADO authentication, host allow-listing, URL construction, and REST transport primitives. |
+| Adapter | `roundtable.github` | GitHub.com identity, shared REST/Git credential resolution, PR metadata, verified RIGHT-side anchors, issue/review comment publication and exact-run retraction. |
 | Bundle/config | `roundtable.bundle` | Bundle discovery, active paths, prompt roots, and Roundtable home migration. |
 | Bundle assets | `roundtable.configs` | Shipped Buddies and InspectorX graphs, prompts, schemas, gates, and plugin implementations. |
 | Infrastructure | `roundtable.capabilities` | Static and authenticated runtime/tool capability inventory. |

@@ -11,6 +11,7 @@ from roundtable.ado_client import (
     build_ado_base_url,
 )
 from .anchor import AnchorDecision, normalize_repo_path
+from .metadata import fetch_pr_by_merge_commit, fetch_pr_metadata
 from .adoption import (
     AzureDevOpsAdoptionCollector,
     adoption_record_url,
@@ -91,6 +92,8 @@ __all__ = [
     "ensure_commit_present",
     "ensure_evaluation_ref",
     "evaluation_refs",
+    "fetch_pr_by_merge_commit",
+    "fetch_pr_metadata",
     "find_evaluation_pull_requests",
     "list_evaluation_refs",
     "locations_of",

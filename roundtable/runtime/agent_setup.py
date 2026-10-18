@@ -605,7 +605,10 @@ def validate_agents(
     from roundtable.delivery import get_publisher
 
     try:
-        get_publisher(cfg.publisher)
+        # This explicit policy is resolved at the provider-aware CLI boundary,
+        # not a publisher implementation or an engine concern.
+        if cfg.publisher != "auto":
+            get_publisher(cfg.publisher)
     except ValueError as err:
         errors.append(f"output-sink: {err}")
 

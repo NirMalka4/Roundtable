@@ -46,6 +46,7 @@ class Publisher(Protocol):
 
 _PUBLISHERS: dict[str, Publisher | str] = {
     "azure_devops": "roundtable.ado.sink:AzureDevOpsPublisher",
+    "github": "roundtable.github.publisher:GitHubPublisher",
 }
 
 

@@ -27,7 +27,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from roundtable.adoption import encode_label, installation_source
-from roundtable.delivery import Commenter, PublishableResult
+from roundtable.delivery import Commenter, PublishableResult, PublishOptions
 from roundtable.graph import Configuration
 from roundtable.inputs import PrMetadata, PrReference, fetch_pr_metadata, parse_pr_reference
 from roundtable.review import OverlayKey as K
@@ -63,15 +63,6 @@ from .pr_threads import PostResult, PreparedComment, PrThreadPoster
 from .publication_ownership import PublicationOwnership, canonical_pr_identity
 from .publish import PublishableFinding
 from .review_record import append_metadata, load_review_record
-
-
-@dataclass(frozen=True)
-class PublishOptions:
-    min_severity: str | None = None
-    dry_run: bool = False
-    out_path: str | None = None
-    pr_override: str | None = None
-    allow_config_drift: bool = False
 
 
 @dataclass

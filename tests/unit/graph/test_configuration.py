@@ -23,7 +23,8 @@ def test_get_configuration_default_shape() -> None:
         cfg = get_configuration()
         assert cfg.name == "buddies"
         assert cfg.executor == "dag"
-        assert cfg.sink == "azure_devops"
+        assert cfg.sink == "auto"
+        assert cfg.publisher == "auto"
         assert len(cfg.entries) > 0
         assert cfg.by_key == {e.key: e for e in cfg.entries}
     finally:

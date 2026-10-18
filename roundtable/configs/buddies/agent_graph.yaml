@@ -26,10 +26,9 @@ branding:
 # Static acyclic scheduler.
 executor: dag
 
-# Post-graph output sink. Buddies publishes its adjudicated claims to the reviewed
-# Azure DevOps PR through the shared ADO pipeline; the shape-specific half is the
-# `claims` projector + its renderer below, so nothing InspectorX-shaped is reused.
-sink: azure_devops
+# The CLI selects the saved PR's publisher. The shape-specific half remains the
+# `claims` projector and its renderer; no provider routing belongs in the engine.
+publisher: auto
 
 # Exactly one out-degree-0 (sink) node in the runnable graph — the Verdict node.
 sink_cardinality: one

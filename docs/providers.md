@@ -18,8 +18,10 @@ must reject credentials in persisted URLs. CLI composition selects an
 authorization resolver after provider identification, while generic input and
 Git code remain provider-neutral. The resolver returns an ephemeral,
 non-serializable value and resolves fresh credentials for each clone or fetch.
-Azure DevOps is the sole registered production provider and authorization
-implementation.
+Azure DevOps and GitHub.com are the registered production provider and
+authorization implementations. The optional `ChangeRequestMetadataProvider`
+capability returns a neutral `ChangeRequestMetadata`; identity-only providers
+and test fakes need not implement it.
 
 ## Publisher
 
@@ -31,6 +33,13 @@ the side effect only after an explicit publish command.
 `Publisher` is canonical. Sink names remain aliases under the compatibility
 policy. A graph may declare `publisher:` or legacy `sink:`, not both. Null means
 the workflow does not publish.
+
+The shipped bundles declare `publisher: auto`. The provider-aware CLI resolves
+this policy from saved PR provenance (or an explicit ADO branch/evaluation target)
+and populates `PublicationTarget`. It is not an engine branch or a registered
+auto-publisher. An unannotated custom graph retains its legacy ADO default.
+Shared options, saved-session reading, anchor values, and rendering live in
+`roundtable.delivery`; existing ADO exports remain compatibility aliases.
 
 ## Adoption
 
@@ -48,8 +57,9 @@ propagation. An `EvaluationProvider` owns remote staging, change-request
 creation, and cleanup. Azure DevOps additionally owns the guarded
 `refs/heads/roundtable/eval/` namespace.
 
-Future providers should implement these contracts and conformance tests. This
-repository intentionally contains no GitHub adapter or stub.
+Future providers should implement only the supported contracts and conformance
+tests. The [GitHub adapter](github.md) deliberately does not implement adoption
+or evaluation.
 
 ## Contribution checklist
 

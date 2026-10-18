@@ -7,9 +7,9 @@ import json
 import subprocess
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from roundtable.inputs import ReplayError, load_replay_session
+from roundtable.providers import identify_change_request
 from roundtable.settings import resolve_artifact_path
 from roundtable.types import REVIEW_SCOPE_KEY, ReviewScope
 
@@ -35,14 +35,6 @@ def _repo(value: str) -> Path:
             "base...HEAD"
         )
     return path
-
-
-def _is_ado_pr_url(value: str) -> bool:
-    parsed = urlparse(value)
-    host = parsed.netloc.lower()
-    path = parsed.path.lower()
-    ado_host = host == "dev.azure.com" or host.endswith(".visualstudio.com")
-    return parsed.scheme == "https" and ado_host and "/_git/" in path and "/pullrequest/" in path
 
 
 def plan_review(args: argparse.Namespace) -> list[str]:
@@ -79,8 +71,15 @@ def plan_review(args: argparse.Namespace) -> list[str]:
             raise ValueError("a PR URL must not be combined with --repo")
         if args.base:
             raise ValueError("--base cannot be combined with --pr")
-        if not _is_ado_pr_url(args.pr):
-            raise ValueError("--pr must be a full Azure DevOps PR URL")
+        try:
+            identity = identify_change_request(args.pr)
+            if not args.pr.startswith("https://") or str(identity.repository.provider) not in {
+                "github",
+                "azure_devops",
+            }:
+                raise ValueError
+        except ValueError:
+            raise ValueError("--pr must be a full Azure DevOps or GitHub.com PR URL") from None
         command.extend(["--pr", args.pr])
         if args.publish:
             command.append("--publish")

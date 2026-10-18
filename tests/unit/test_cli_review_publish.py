@@ -271,6 +271,10 @@ def test_publish_helper_dispatches_to_sink(monkeypatch, tmp_path: Path) -> None:
     (tmp_path / "graph.json").write_text(
         '{"displayName": "buddies", "agents": []}', encoding="utf-8"
     )
+    (tmp_path / "trace.json").write_text(
+        '{"subject":{"mode":"pr","prId":123,"remoteUrl":"https://dev.azure.com/org/project/_git/repo"}}',
+        encoding="utf-8",
+    )
 
     rc = cli._run_publish_for_session(str(tmp_path), PublishOptions())
 

@@ -2,14 +2,14 @@
 
 It executes validated agent graphs with deterministic orchestration, inspectable
 artifacts, and replay. Buddies and InspectorX are shipped code-review configurations.
-Copilot is the production LLM backend; Azure DevOps integrations are available for
-review publication, adoption, and evaluation.
+Copilot is the production LLM backend. GitHub.com and Azure DevOps support PR review
+and publication; adoption and evaluation remain Azure DevOps-only.
 
 Common commands:
   roundtable run ...                run any configuration with explicit source inputs
   roundtable doctor                 check setup and authenticated runtime capabilities
   roundtable review <repo>          review a branch and save the verdict + report
-  roundtable review --pr <url>      review an Azure DevOps pull request
+  roundtable review --pr <url>      review an Azure DevOps or GitHub.com pull request
   roundtable view <session>         show a saved review's verdict and findings
   roundtable report <session>       open an interactive HTML report of a saved review
 """
@@ -31,7 +31,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from roundtable.ado import PublishOptions, UnpublishOptions
 from roundtable.bundle import (
     ENV_VAR,
     ConfigRootError,
@@ -57,6 +56,7 @@ from roundtable.decision import (
     EXIT_ERROR,
     EXIT_FINDINGS,
 )
+from roundtable.delivery import PublishOptions, UnpublishOptions
 from roundtable.evaluation import (
     EvaluationError,
     EvaluationRepository,
@@ -109,7 +109,9 @@ from roundtable.mcp import (
 )
 from roundtable.providers import (
     ChangeRequestIdentity,
+    ChangeRequestMetadataProvider,
     get_git_authorization_resolver,
+    get_provider,
     identify_change_request,
     identify_repository,
 )
@@ -168,7 +170,7 @@ from .validation_boundary import check_validation_import_boundary
 
 if TYPE_CHECKING:
     from roundtable.capabilities import RuntimeCapabilities
-    from roundtable.delivery import Publisher
+    from roundtable.delivery import PublicationTarget, Publisher
 
 
 class _BaseBranchUnresolved(ValueError):
@@ -216,7 +218,7 @@ def _cmd_inputs(args: argparse.Namespace) -> int:
         workspace = None
         try:
             pr, change_request = _provider_pr_reference(args.pr)
-            metadata = fetch_pr_metadata(pr)
+            metadata = _fetch_review_metadata(pr)
             workspace = build_review_workspace(
                 WorkspaceRequest(
                     mode="remote",
@@ -252,7 +254,7 @@ def _cmd_inputs(args: argparse.Namespace) -> int:
         assert workspace is not None  # set in the try; the except path returned
         md = result.metadata
         print(
-            f"[inputs] pr=#{pr.pr_id} {metadata.target_branch}...{metadata.source_branch} "
+            f"[inputs] pr=#{_pr_number(pr)} {metadata.target_branch}...{metadata.source_branch} "
             f"files={md.changed_file_count} snapshot={md.snapshot_sha[:8]} mode={workspace.mode}",
             file=sys.stderr,
         )
@@ -443,7 +445,13 @@ def _incremental_scope(args, workspace, source_branch, target_sha, source_sha):
         repo_path=Path(workspace.path),
         repository_identity=target.repository.cache_key,
         mode="pr" if args.pr else "branch",
-        pr_id=parse_pr_reference(args.pr).pr_id if args.pr else None,
+        pr_id=int(
+            (
+                getattr(args, "_change_request_identity", None) or identify_change_request(args.pr)
+            ).locator
+        )
+        if args.pr
+        else None,
         source_branch=source_branch,
         target_sha=target_sha,
         source_sha=source_sha,
@@ -472,7 +480,7 @@ def _build_review_context(
     args: argparse.Namespace,
     repo,
     workspace,
-    pr: PrReference | None = None,
+    pr: PrReference | ChangeRequestIdentity | None = None,
     metadata: PrMetadata | None = None,
     *,
     hint: str | None = None,
@@ -508,7 +516,11 @@ def _build_review_context(
         result, scope, target_sha = _capture_review_result(
             args, repo, workspace, target_branch, source_branch, metadata
         )
-        identities = resolve_ado_identities(pr=pr, remote_url=repo.remote_url)
+        identities = (
+            resolve_ado_identities(pr=pr, remote_url=repo.remote_url)
+            if isinstance(pr, PrReference)
+            else []
+        )
         ado_active = bool(identities)
         header = build_session_header(
             SessionHeaderInputs(
@@ -516,7 +528,7 @@ def _build_review_context(
                 source_branch=source_branch,
                 source_sha=metadata.source_commit_sha,
                 diff_stats=parse_diff_stats(result.git_context),
-                pr_id=pr.pr_id,
+                pr_id=_pr_number(pr),
                 pr_title=metadata.title,
                 files_body_truncated=diff_cap_stats(result.git_context).truncated_files,
                 workspace_path=str(workspace.path),
@@ -532,7 +544,7 @@ def _build_review_context(
         subject = _subject(
             mode="pr",
             repo=repo,
-            pr_id=pr.pr_id,
+            pr_id=_pr_number(pr),
             pr_title=metadata.title,
             target_branch=target_branch,
             source_branch=source_branch,
@@ -540,6 +552,14 @@ def _build_review_context(
             base_sha=metadata.target_commit_sha,
         )
         subject = _scope_subject(subject, result, scope, target_sha, workspace)
+        identity = getattr(args, "_change_request_identity", None) or identify_change_request(
+            args.pr
+        )
+        subject.update(
+            provider=str(identity.repository.provider),
+            prUrl=identity.canonical_url,
+            providerRepository=identity.repository.to_dict(),
+        )
         _annotate_managed_snapshot(subject, workspace)
         return (
             result.git_context,
@@ -877,30 +897,43 @@ def _reviewed_branch(repo, metadata) -> str:
 def _provider_pr_reference(
     value: str,
     identity: ChangeRequestIdentity | None = None,
-) -> tuple[PrReference, ChangeRequestIdentity]:
+) -> tuple[PrReference | ChangeRequestIdentity, ChangeRequestIdentity]:
     """Resolve a full provider PR URL at the provider-aware CLI boundary."""
     resolved = identity or identify_change_request(value)
-    if str(resolved.repository.provider) != "azure_devops":
-        raise ValueError(
-            f"provider {resolved.repository.provider} does not supply PR metadata in this build"
-        )
     if resolved.repository.canonical_url is None:
         raise ValueError("provider PR identity did not supply a canonical repository URL")
+    if str(resolved.repository.provider) != "azure_devops":
+        provider = get_provider(str(resolved.repository.provider))
+        if not callable(getattr(provider, "fetch_metadata", None)):
+            raise ValueError(f"provider {provider.id} does not supply PR metadata in this build")
+        return resolved, resolved
     return parse_pr_reference(resolved.canonical_url or value), resolved
 
 
+def _pr_number(pr: PrReference | ChangeRequestIdentity) -> int:
+    return int(pr.locator) if isinstance(pr, ChangeRequestIdentity) else pr.pr_id
+
+
+def _fetch_review_metadata(pr: PrReference | ChangeRequestIdentity) -> PrMetadata:
+    if not isinstance(pr, ChangeRequestIdentity):
+        return fetch_pr_metadata(pr)
+    provider = cast(ChangeRequestMetadataProvider, get_provider(str(pr.repository.provider)))
+    return provider.fetch_metadata(pr)
+
+
 def _pr_repo_fallback(pr, metadata):
-    """A minimal repo descriptor for the rare case a freshly materialized worktree
-    is not detected as a repo (defensive — a worktree normally detects cleanly).
+    """Describe a PR from provider identity, not a managed cache directory name.
 
     ``branch`` is ``None`` to match what detection reports for a PR worktree: it is
     a detached checkout at the source SHA and has no branch of its own. The branch
     under review comes from :func:`_reviewed_branch`, never from here.
     """
     return SimpleNamespace(
-        name=pr.repo_name,
+        name=pr.repository.display_name if isinstance(pr, ChangeRequestIdentity) else pr.repo_name,
         branch=None,
-        remote_url=ado_clone_url(pr),
+        remote_url=pr.repository.canonical_url
+        if isinstance(pr, ChangeRequestIdentity)
+        else ado_clone_url(pr),
     )
 
 
@@ -925,10 +958,10 @@ def _resolve_review_target(args: argparse.Namespace, artifacts_root: Path) -> _R
             args.pr,
             getattr(args, "_change_request_identity", None),
         )
-        metadata = fetch_pr_metadata(pr)
-        label = f"pr-{pr.pr_id}-{metadata.source_branch}"
+        metadata = _fetch_review_metadata(pr)
+        label = f"pr-{_pr_number(pr)}-{metadata.source_branch}"
         session_id = make_session_id(label)
-        base_dir = artifacts_root / repo_slug(pr.repo_name)
+        base_dir = artifacts_root / repo_slug(change_request.repository.display_name)
         workspace = build_review_workspace(
             WorkspaceRequest(
                 mode="remote",
@@ -948,8 +981,10 @@ def _resolve_review_target(args: argparse.Namespace, artifacts_root: Path) -> _R
             ),
             settings=settings,
         )
-        detected = detect_repos(str(workspace.path))
-        repo = detected[0] if detected else _pr_repo_fallback(pr, metadata)
+        repo = _pr_repo_fallback(pr, metadata)
+        # A managed worktree's Git remote is an implementation detail. Persist
+        # the validated provider identity, including for fork PR source commits.
+        repo.remote_url = change_request.repository.canonical_url
         return _ReviewTarget(workspace, repo, pr, metadata, label, base_dir, session_id)
 
     repo_path = Path(args.repo).resolve() if args.repo is not None else Path.cwd()
@@ -1260,6 +1295,9 @@ def _execute_review(
                 source_branch=str(subject["sourceBranch"]),
                 base_branch=str(subject["targetBranch"]),
                 ado_identities=list(identities),
+                provider_identities=(
+                    [target.pr.repository] if isinstance(target.pr, ChangeRequestIdentity) else None
+                ),
                 changed_files=changed_files,
                 session_header=session_header,
                 session_dir=base_dir / session_id,
@@ -1451,7 +1489,7 @@ def _execute_review(
 
 def _record_pr_adoption(
     result,
-    pr: PrReference | None,
+    pr: PrReference | ChangeRequestIdentity | None,
     subject: Mapping[str, Any],
     configuration: Configuration,
 ) -> None:
@@ -1653,7 +1691,7 @@ def _chained_publish(args: argparse.Namespace, session_dir: Path) -> int:
     return _run_publish_for_session(str(session_dir), options)
 
 
-def _configured_sink(command: str) -> Publisher | None:
+def _configured_sink(command: str, target: PublicationTarget | None = None) -> Publisher | None:
     """The configured output sink, or ``None`` (having said why) when there is none.
 
     ``sink: null`` declares that publishing is not part of this topology's contract —
@@ -1670,9 +1708,18 @@ def _configured_sink(command: str) -> Publisher | None:
     from roundtable.graph import get_configuration, register_config_plugins
 
     configuration = get_configuration()
-    publisher = get_publisher(
-        getattr(configuration, "publisher", getattr(configuration, "sink", None))
-    )
+    name = getattr(configuration, "publisher", getattr(configuration, "sink", None))
+    if name == "auto":
+        if target is None:
+            raise ValueError(
+                "publisher:auto requires saved PR provenance or an explicit ADO PR target"
+            )
+        name = target.provider
+    if target is not None and name in {"github", "azure_devops"} and name != target.provider:
+        raise ValueError(
+            f"configured publisher {name} does not match target provider {target.provider}"
+        )
+    publisher = get_publisher(name)
     if publisher is None:
         print(
             f"[{command}] this configuration declares no output sink (`sink: null`); "
@@ -1698,17 +1745,69 @@ def _run_publish_for_session(
     delegated = _delegate_artifact_operation("publish", session_dir, options)
     if delegated is not None:
         return delegated
+    configuration = get_configuration()
+    if getattr(configuration, "publisher", getattr(configuration, "sink", None)) is None:
+        _configured_sink("publish")
+        return EXIT_BAD_ARGS
     try:
-        _require_review_domain_values(get_configuration(), feature="roundtable publish")
+        _require_review_domain_values(configuration, feature="roundtable publish")
     except ValueError as err:
         print(f"[publish] {err}", file=sys.stderr)
         return EXIT_BAD_ARGS
     from roundtable.delivery import PublishRequest
 
-    publisher = _configured_sink("publish")
+    try:
+        target = _publication_target(session_dir, getattr(options, "pr_override", None))
+        publisher = _configured_sink("publish", target)
+    except ValueError as err:
+        print(f"[publish] BLOCKED — {err}", file=sys.stderr)
+        return EXIT_BAD_ARGS
     if publisher is None:
         return EXIT_BAD_ARGS
-    return publisher.publish(PublishRequest(Path(session_dir), options=options)).exit_code
+    return publisher.publish(
+        PublishRequest(Path(session_dir), target=target, options=options)
+    ).exit_code
+
+
+def _publication_target(session_dir: str, override: str | None) -> PublicationTarget | None:
+    from roundtable.delivery import PublicationTarget, read_subject
+
+    subject, _ = read_subject(session_dir)
+    saved = subject or {}
+    identity = None
+    if saved.get("prUrl"):
+        identity = identify_change_request(saved["prUrl"])
+        if saved.get("provider") != str(identity.repository.provider):
+            raise ValueError("saved provider and PR identity disagree; requires a new review")
+    elif saved.get("prId") is not None and saved.get("remoteUrl"):
+        # Preserve legacy ADO subject records, without inventing ADO coordinates
+        # for providers that never recorded a complete PR identity.
+        remote = identify_repository(saved["remoteUrl"])
+        if str(remote.provider) != "azure_devops":
+            raise ValueError("saved PR identity is incomplete; requires a new review")
+        identity = identify_change_request(f"{remote.canonical_url}/pullrequest/{saved['prId']}")
+    chosen = identity
+    if override:
+        if override.startswith("https://"):
+            chosen = identify_change_request(override)
+        else:
+            ref = parse_pr_reference(override, saved.get("remoteUrl"))
+            chosen = identify_change_request(f"{ado_clone_url(ref)}/pullrequest/{ref.pr_id}")
+        if identity is not None and (
+            chosen.repository.provider != identity.repository.provider
+            or chosen.repository.locator != identity.repository.locator
+            or chosen.locator != identity.locator
+        ):
+            raise ValueError("--pr override targets a different repository or pull request")
+        if str(chosen.repository.provider) == "github" and identity is None:
+            raise ValueError(
+                "GitHub publication supports saved GitHub PR reviews only; local branches are unsupported"
+            )
+    return (
+        PublicationTarget(str(chosen.repository.provider), (identity or chosen).canonical_url)
+        if chosen
+        else None
+    )
 
 
 def _evaluation_repo_from_remote(remote_url: str) -> EvaluationRepository:
@@ -1738,6 +1837,8 @@ def _pr_evaluation_revision(args: argparse.Namespace) -> EvaluationRevision:
     if args.repo:
         raise EvaluationError("--repo cannot be combined with --from-pr")
     pr, change_request = _provider_pr_reference(args.from_pr)
+    if not isinstance(pr, PrReference):
+        raise EvaluationError("GitHub evaluation is unsupported; use an Azure DevOps PR")
     metadata = fetch_pr_metadata(pr)
     source_sha = args.at_commit or metadata.source_commit_sha
     return EvaluationRevision(
@@ -2049,18 +2150,7 @@ def _require_review_domain_values(configuration: Configuration, *, feature: str)
 
 
 def _cmd_publish(args: argparse.Namespace) -> int:
-    """Publish findings to an ADO PR — gated on count parity.
-
-    Pipeline: extract publish plan (overlay × specialist
-    index) → count-parity ABORT (on the full plan) → resolve the target PR from the
-    persisted provenance (or ``--pr`` override, identity-checked) → resolve the
-    reviewed PR iteration (best-effort) so inline threads auto-track forward →
-    ``--min-severity`` view → render the unified comment per finding (inline where a
-    changed-file anchor + iteration resolve, else a general thread with an
-    enumerated terminal warning) → ``--dry-run`` writes ``threads.json`` or
-    live-posts inline threads then the executive summary. Exits nonzero if any
-    thread failed or was left ambiguous.
-    """
+    """Dispatch gated saved-session publication to the configured PR publisher."""
     options = PublishOptions(
         min_severity=args.min_severity,
         dry_run=args.dry_run,
@@ -2182,9 +2272,16 @@ def _cmd_adoption_report(args: argparse.Namespace) -> int:
 
 
 def _cmd_adoption_retry(args: argparse.Namespace) -> int:
-    from roundtable.ado import retry_record
-
     try:
+        from roundtable.delivery import read_subject
+
+        subject, _ = read_subject(args.session)
+        if subject and subject.get("provider") == "github":
+            raise ValueError(
+                "GitHub adoption recording is not supported; adoption is Azure DevOps-only"
+            )
+        from roundtable.ado import retry_record
+
         report = retry_record(args.session)
     except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as err:
         print(f"[adoption retry] {err}", file=sys.stderr)
@@ -2210,10 +2307,21 @@ def _run_unpublish_for_session(session_dir: str, options: UnpublishOptions) -> i
         return delegated
     from roundtable.delivery import RetractRequest
 
-    publisher = _configured_sink("unpublish")
+    try:
+        configuration = get_configuration()
+        if getattr(configuration, "publisher", getattr(configuration, "sink", None)) is None:
+            _configured_sink("unpublish")
+            return EXIT_BAD_ARGS
+        target = _publication_target(session_dir, getattr(options, "pr_override", None))
+        publisher = _configured_sink("unpublish", target)
+    except ValueError as err:
+        print(f"[unpublish] BLOCKED — {err}", file=sys.stderr)
+        return EXIT_BAD_ARGS
     if publisher is None:
         return EXIT_BAD_ARGS
-    return publisher.retract(RetractRequest(Path(session_dir), options=options)).exit_code
+    return publisher.retract(
+        RetractRequest(Path(session_dir), target=target, options=options)
+    ).exit_code
 
 
 def _delegate_artifact_operation(
@@ -2929,11 +3037,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=f"base branch/ref to diff against (default: {UNSET_FALLBACK['base_branch']})",
     )
+    pr_url_help = (
+        "full Azure DevOps or GitHub.com PR URL; no local checkout participates. "
+        "Auth: ADO az login or ROUNDTABLE_ADO_PAT/AZURE_DEVOPS_PAT; "
+        "GitHub GH_TOKEN/GITHUB_TOKEN or gh sign-in"
+    )
     ip.add_argument(
         "--pr",
         default=None,
-        help="full provider PR URL (PR mode; auth via your 'az login', or a "
-        "PAT in ROUNDTABLE_ADO_PAT/AZURE_DEVOPS_PAT)",
+        help=pr_url_help,
     )
     ip.set_defaults(func=_cmd_inputs)
 
@@ -2963,9 +3075,7 @@ def build_parser() -> argparse.ArgumentParser:
     rv.add_argument(
         "--pr",
         default=None,
-        help="review a PR instead of the committed local branch. Supply its full provider "
-        "URL; no local checkout participates. Auth: "
-        "'az login' or a PAT in ROUNDTABLE_ADO_PAT/AZURE_DEVOPS_PAT",
+        help=pr_url_help,
     )
     rv.add_argument(
         "--artifacts-dir",
@@ -3044,7 +3154,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--publish",
         action="store_true",
         help="after a successful PR review, immediately post the findings as "
-        "Azure DevOps PR comment threads (equivalent to running `publish` on the "
+        "Azure DevOps or GitHub.com PR comments (equivalent to running `publish` on the "
         "resulting session). Requires --pr; ignored for local-branch, --dry-run, "
         "and --simulate reviews.",
     )
@@ -3215,15 +3325,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     pb = sub.add_parser(
         "publish",
-        help="Post a reviewed session's findings as Azure DevOps PR comment "
-        "threads (only if the session passed its integrity checks)",
+        help="Post a reviewed session's findings as Azure DevOps or GitHub.com PR "
+        "comments (only if the session passed its integrity checks)",
     )
     pb.add_argument("session", help="path to a review session dir (the one containing trace.json)")
     pb.add_argument(
         "--pr",
         default=None,
-        help="target PR (id or full ADO URL) — overrides the session's persisted PR; "
-        "must be the same repository that was reviewed",
+        help="target PR (ADO id or full provider URL); saved PR reviews require the "
+        "same repository and PR; GitHub requires a saved GitHub PR review",
     )
     pb.add_argument(
         "--min-severity",
@@ -3255,15 +3365,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     up = sub.add_parser(
         "unpublish",
-        help="Remove a session's published findings from its Azure DevOps PR "
+        help="Remove a session's published findings from its Azure DevOps or GitHub.com PR "
         "(deletes only Roundtable's own watermarked comments)",
     )
     up.add_argument("session", help="path to a review session dir (the one containing trace.json)")
     up.add_argument(
         "--pr",
         default=None,
-        help="target PR (id or full ADO URL) — overrides the session's persisted PR; "
-        "must be the same repository that was reviewed",
+        help="target PR (ADO id or full provider URL); must match the saved repository and PR",
     )
     up.add_argument(
         "--dry-run",

@@ -129,6 +129,24 @@ class RevisionProvenance:
     base_ref: str | None = None
 
 
+@dataclass
+class ChangeRequestMetadata:
+    title: str
+    source_branch: str
+    target_branch: str
+    source_commit_sha: str
+    target_commit_sha: str
+    description: str | None = None
+    state: str | None = None
+    head_repository: RepositoryIdentity | None = None
+
+
+class ChangeRequestMetadataProvider(Protocol):
+    """Optional capability; identity-only providers need not implement it."""
+
+    def fetch_metadata(self, identity: ChangeRequestIdentity) -> ChangeRequestMetadata: ...
+
+
 def _required_string(payload: dict[str, Any], key: str) -> str:
     value = payload.get(key)
     if not isinstance(value, str) or not value:

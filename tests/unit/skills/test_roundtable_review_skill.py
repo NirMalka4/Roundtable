@@ -80,6 +80,18 @@ def test_planner_emits_exact_buddies_argv_for_every_supported_mode(tmp_path):
 
     cases = [
         (
+            ("--pr", "https://github.com/contoso/ExampleRepo/pull/42", "--publish"),
+            [
+                *runtime_argv(),
+                "review",
+                "--pr",
+                "https://github.com/contoso/ExampleRepo/pull/42",
+                "--publish",
+                "--config",
+                "buddies",
+            ],
+        ),
+        (
             ("--pr", "https://dev.azure.com/org/project/_git/repo/pullrequest/42"),
             [
                 *runtime_argv(),
@@ -148,7 +160,7 @@ def test_planner_emits_exact_buddies_argv_for_every_supported_mode(tmp_path):
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
-        (("--pr", "42"), "--pr must be a full Azure DevOps PR URL"),
+        (("--pr", "42"), "--pr must be a full Azure DevOps or GitHub.com PR URL"),
         (
             (
                 "--pr",

@@ -120,6 +120,9 @@ roundtable review . --config inspectorx
 
 # Review an Azure DevOps pull request
 roundtable review --pr <azure-devops-pr-url>
+
+# Review a GitHub.com pull request (same-repository or fork)
+roundtable review --pr https://github.com/contoso/ExampleRepo/pull/42
 ```
 
 Local reviews use the committed branch diff. Commit staged or unstaged changes,
@@ -141,6 +144,21 @@ Omit `--since-review` for a full review. A delta verdict does not approve the wh
 PR or resolve earlier findings. Completed reviews print the copy-ready next command.
 See [consecutive reviews](docs/cli-reference.md#consecutive-reviews) for supported
 modes and baseline requirements.
+
+Publication is explicit. Both shipped teams select the publisher from the saved
+PR identity:
+
+```text
+roundtable publish <saved-session> --dry-run
+roundtable publish <saved-session>
+roundtable unpublish <saved-session> --dry-run
+roundtable unpublish <saved-session>
+```
+
+Inspect the dry-run JSON before posting. GitHub uses `GH_TOKEN`, `GITHUB_TOKEN`,
+or an existing `gh` sign-in; Copilot authentication is separate. See the
+[GitHub guide](docs/github.md) for permissions, anchoring, ownership, and partial
+failure recovery. Local branch sessions cannot be published to GitHub PRs.
 
 For a postmortem, `eval-pr` reviews a historical change as it existed before
 deployment, then publishes the saved result through an evaluation-only ADO
@@ -167,6 +185,7 @@ contract](docs/backends.md), and [provider contracts](docs/providers.md).
 - [Architecture](docs/architecture.md)
 - [Installation and updates](docs/installation.md)
 - [Azure DevOps integration](docs/azure-devops.md)
+- [GitHub integration](docs/github.md)
 - [CLI reference](docs/cli-reference.md)
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)

@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from roundtable.delivery import PublishableResult
+from roundtable.delivery import PublishableResult, UnpublishOptions
 from roundtable.inputs import PrReference
 from roundtable.settings import relative_artifact_path
 from roundtable.types import REVIEW_SCOPE_KEY
@@ -48,13 +48,6 @@ from .publication_ownership import (
 from .publish_flow import resolve_publish_pr
 
 _SUMMARY_ID = "__summary__"
-
-
-@dataclass(frozen=True)
-class UnpublishOptions:
-    dry_run: bool = False
-    pr_override: str | None = None
-    out_path: str | None = None
 
 
 @dataclass(frozen=True)
