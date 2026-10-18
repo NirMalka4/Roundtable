@@ -135,6 +135,8 @@ roundtable run --config <bundle-directory> --input Source=payload.txt --backend 
 
 Start with the [architecture](docs/architecture.md), [backend
 contract](docs/backends.md), and [provider contracts](docs/providers.md).
+For bounded revision regions, see [cyclic workflows](docs/cyclic-workflows.md)
+and its complete deterministic example.
 
 ## Learn more
 

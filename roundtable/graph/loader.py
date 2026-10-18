@@ -50,6 +50,8 @@ def _edge_to_dict(edge: Edge) -> dict[str, Any]:
         rec["backward"] = True
     if edge.budget is not None:
         rec["budget"] = edge.budget
+    if edge.max_iterations is not None:
+        rec["max_iterations"] = edge.max_iterations
     return rec
 
 
@@ -64,6 +66,7 @@ def _edge_from_dict(ed: dict[str, Any]) -> Edge:
         when=parse_predicate(when) if when is not None else None,
         backward=bool(ed.get("backward", False)),
         budget=ed.get("budget"),
+        max_iterations=ed.get("max_iterations"),
     )
 
 

@@ -49,13 +49,12 @@ def run_configuration(
             cwd=cwd,
         ),
     ).run(configuration, inputs)
-    complete = result.terminated_within_budget and all(
-        outcome.valid for outcome in result.results.values()
-    )
+    complete = result.complete and all(outcome.valid for outcome in result.results.values())
     persist = persist_session(
         Path(output_dir),
         session_id=sid,
         agent_outcomes=result.results,
+        run_result=result,
         overlay={
             "workflow": {
                 "configuration": configuration.name,
@@ -105,10 +104,14 @@ def _report(configuration: Configuration, result: RunResult, complete: bool) -> 
         "## Nodes",
     ]
     for key in result.execution_order:
+        if key not in result.results:
+            continue
         outcome = result.results[key]
         lines.append(f"- `{key}`: {'valid' if outcome.valid else outcome.gate or 'invalid'}")
     lines.extend(("", "## Outputs", ""))
     for key in result.execution_order:
+        if key not in result.results:
+            continue
         lines.extend(
             (f"### {key}", "", "```json", _display(result.results[key].response), "```", "")
         )

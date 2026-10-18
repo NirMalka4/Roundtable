@@ -64,7 +64,7 @@ from .model import (
     SchedulerResult,
     _runnable_graph_entries,
 )
-from .nodes import NodeContext, dispatch_node
+from .nodes import NodeContext, activation_footprint, dispatch_node
 
 
 def _log(msg: str) -> None:
@@ -167,6 +167,7 @@ def run_graph_dag(
     launched: set[str] = set()
     meta_map: dict[str, dict[str, Any]] = {}
     budget_hit = False
+    admitted_steps = 0
 
     def _is_ready(entry: GraphEntry) -> bool:
         """True when every dep (hard ∪ soft) has reached a terminal state.
@@ -243,13 +244,6 @@ def run_graph_dag(
             snapshot = dict(results)
             skipped_before = len(skipped)
             for e in ready:
-                # Universal step budget: never launch beyond it. In a validated DAG
-                # this is inert (one activation per node ≤ node count); it exists so a
-                # deliberately tight budget — and, later, bounded feedback loops —
-                # halt deterministically instead of running unbounded.
-                if max_steps is not None and len(launched) >= max_steps:
-                    budget_hit = True
-                    break
                 # Conditional forward edge: a false when: predicate skips this node
                 # (branch/skip) via the existing skipped/na tri-state — it never
                 # launches, and downstream degrades gracefully as for any skipped dep.
@@ -258,6 +252,14 @@ def run_graph_dag(
                     _log(f"{e.key}: skipped — conditional edge on {inactive} is inactive")
                     skipped.add(e.key)
                     continue
+                # Reserve the entire invocation, including map items + aggregate.
+                # Cardinality resolution is shared with the map handler; never
+                # truncate the producer's data to fit the remaining budget.
+                footprint = activation_footprint(e, snapshot)
+                if max_steps is not None and admitted_steps + footprint > max_steps:
+                    budget_hit = True
+                    break
+                admitted_steps += footprint
                 degraded_deps = _degraded_hard_deps(e)
                 if degraded_deps:
                     _log(
@@ -316,7 +318,9 @@ def run_graph_dag(
         subs = meta_map.get(key, {}).get("fan_out_activations")
         if subs:
             for i, sub_outcome in enumerate(subs):
-                activations.append(Activation(node_key=key, step_index=i, outcome=sub_outcome))
+                activations.append(
+                    Activation(node_key=key, step_index=i, outcome=sub_outcome, item_index=i)
+                )
             activations.append(Activation(node_key=key, step_index=len(subs), outcome=results[key]))
         else:
             activations.append(Activation(node_key=key, step_index=0, outcome=results[key]))
@@ -325,4 +329,5 @@ def run_graph_dag(
         execution_order=execution_order,
         max_steps=max_steps,
         budget_hit=budget_hit,
+        skipped_keys=frozenset(skipped),
     )

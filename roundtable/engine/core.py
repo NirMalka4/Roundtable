@@ -42,6 +42,13 @@ class Engine:
         inputs: Mapping[str, str],
     ) -> RunResult:
         register_config_plugins(config)
+        entries = _runnable_graph_entries(config)
+        executor = get_executor(config.executor)
+        # Validate the authored topology, including feedback on excluded nodes,
+        # before acquiring any backend resources (doctor uses this same surface).
+        errors = executor.validate(config.entries)
+        if errors:
+            raise ValueError("\n".join(errors))
         options = self._options
         backend_options = BackendOptions(
             configuration=config,
@@ -50,10 +57,10 @@ class Engine:
             mcp_servers_by_key=options.mcp_servers_by_key,
         )
         with self._backend_provider(backend_options) as backend:
-            return get_executor(config.executor).run(
+            return executor.run(
                 backend=backend,
                 configuration=config,
-                entries=_runnable_graph_entries(config),
+                entries=entries,
                 concurrency=options.concurrency,
                 add_dirs=list(options.add_dirs) or None,
                 agent_input_builder=options.agent_input_builder,

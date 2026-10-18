@@ -44,6 +44,7 @@ class AgentInfo:
     # reports a call as (``ado-code-read-repo_get_file_content``). Lets a reader
     # match an observed name against this agent's grant without re-deriving it.
     declared_mcp_tools: tuple[str, ...] = ()
+    feedback_edges: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,7 @@ def to_payload(snapshot: GraphSnapshot) -> dict:
                 "displayName": a.display_name,
                 "declaredTools": list(a.declared_tools),
                 "declaredMcpTools": list(a.declared_mcp_tools),
+                "feedbackEdges": list(a.feedback_edges),
             }
             for a in snapshot.agents.values()
         ],
@@ -123,6 +125,7 @@ def from_payload(payload: dict) -> GraphSnapshot:
             display_name=a.get("displayName"),
             declared_tools=tuple(a.get("declaredTools") or ()),
             declared_mcp_tools=tuple(a.get("declaredMcpTools") or ()),
+            feedback_edges=tuple(a.get("feedbackEdges") or ()),
         )
     return GraphSnapshot(
         agents=agents,
