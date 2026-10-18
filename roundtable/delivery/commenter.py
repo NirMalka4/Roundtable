@@ -26,8 +26,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
-    from roundtable.ado import AnchorDecision
-
+    from .anchor import AnchorDecision
     from .finding import PublishableFinding
 
 
@@ -39,12 +38,17 @@ class Commenter(Protocol):
     it landed inline (so a one-click ``suggestion`` fence is applicable) or was
     downgraded to a general thread.
 
-    ``render_summary`` renders the single PR-level thread posted before the
-    per-finding threads. It receives BOTH the full projected set (``findings``) and
-    the post-severity-floor subset that actually became threads (``published``), so
+    ``render_summary`` renders the single PR-level summary. It receives BOTH
+    the full projected set (``findings``) and the severity-selected subset
+    (the compatibility argument name is ``published``), so
     a renderer can account for what the floor withheld instead of silently dropping
-    it. The returned body must embed a watermark; the flow parses its hash back out
-    to dedupe re-publishes.
+    it. Selection is not a delivery receipt. The returned body must embed a
+    watermark; the flow parses its hash back out to dedupe re-publishes.
+
+    An adapter preparing a summary before delivery may use an optional
+    ``render_planned_summary`` with the same arguments. This is not a required
+    protocol method: existing custom renderers remain valid. That variant must
+    describe ``published`` as selected, not confirmed delivery.
     """
 
     name: str

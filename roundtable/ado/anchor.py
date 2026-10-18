@@ -24,6 +24,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
+from roundtable.delivery import AnchorDecision, normalize_repo_path
+
 from .pr_iterations import IterationRef
 from .publish import PublishableFinding
 
@@ -97,32 +99,6 @@ def normalize_branch(ref: str | None) -> str | None:
     cleaned = ref.strip()
     if cleaned.startswith("refs/heads/"):
         cleaned = cleaned[len("refs/heads/") :]
-    return cleaned or None
-
-
-@dataclass(frozen=True)
-class AnchorDecision:
-    """How a single finding should attach to the PR."""
-
-    kind: str  # 'inline' | 'general'
-    file_path: str | None
-    start_line: int | None
-    end_line: int | None
-    downgrade_reason: str | None = None  # set only when kind == 'general'
-
-
-def normalize_repo_path(path: str | None) -> str | None:
-    """Normalize a repo-relative path for comparison and for the ADO ``filePath``.
-
-    Strips surrounding whitespace, a leading ``a/``/``b/`` diff prefix, and any
-    leading slashes. Returns ``None`` for an empty/whitespace path.
-    """
-    if not path:
-        return None
-    cleaned = path.strip()
-    if cleaned[:2] in ("a/", "b/"):
-        cleaned = cleaned[2:]
-    cleaned = cleaned.lstrip("/")
     return cleaned or None
 
 

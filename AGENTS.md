@@ -16,12 +16,12 @@ authoritative pre-flight is `python scripts/gates.py` (`CONTRIBUTING.md`).
   by concrete SDK tool names; never branch on an agent identity in the backend.
 - Keep the engine and neutral contracts provider-independent. Add platform REST,
   authentication, adoption, publication, and evaluation mechanics under the
-  platform adapter (`roundtable.ado` for the shipped provider), not under
+  platform adapter (`roundtable.ado` or `roundtable.github`), not under
   `roundtable.engine` or neutral cores. Use the narrow contract described in
   `docs/architecture.md`; `python scripts/check_package_boundaries.py` and the
   affected contract tests must pass.
 - Copilot and the deterministic mock are the only shipped backends; Azure DevOps
-  is the only shipped platform implementation. Do not add a production backend
+  and GitHub.com are the shipped platforms. Do not add a production backend
   or platform placeholder without an explicit product requirement; prove a
   contract with a test fake instead, then run `python scripts/gates.py`.
 - `Publisher` is the canonical delivery contract. Preserve `Sink` names as
@@ -81,6 +81,7 @@ authoritative pre-flight is `python scripts/gates.py` (`CONTRIBUTING.md`).
 | Adoption records, codec, query, report contracts | `roundtable/adoption/__init__.py` |
 | Evaluation ordering contract | `roundtable/evaluation/core.py` |
 | Azure DevOps adapters | `roundtable/ado/__init__.py` |
+| GitHub.com adapters | `roundtable/github/__init__.py` |
 | Prompt composition and agent identity | `roundtable/runtime/__init__.py` |
 | Pinned review snapshots and consecutive-review eligibility | `roundtable/inputs/__init__.py` |
 | Shared review-scope wire contract | `roundtable/types/__init__.py` |

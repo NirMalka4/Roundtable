@@ -18,6 +18,7 @@ from roundtable.providers import (
     RepositoryIdentity,
     get_git_authorization_resolver,
     get_provider,
+    identify_change_request,
 )
 from roundtable.types import (
     REVIEW_INPUT_SHA_KEY,
@@ -377,6 +378,7 @@ def capture_replay_context(
     review_scope: ReviewScope | None = None,
     target_sha: str | None = None,
     progress: Callable[[str], None] | None = None,
+    provider_identities: list[RepositoryIdentity] | None = None,
 ) -> ReplayContext:
     """Capture replay inputs before execution without changing review-diff semantics."""
     if not _SHA.fullmatch(source_sha) or not _SHA.fullmatch(base_sha):
@@ -426,7 +428,9 @@ def capture_replay_context(
             hint_path=hint_path,
             hint_grant_dir=hint_grant_dir,
         ),
-        provider_identities=tuple(
+        provider_identities=tuple(provider_identities)
+        if provider_identities is not None
+        else tuple(
             _provider_identity(_sanitize_identity(item, repo_path)) for item in ado_identities
         ),
         review_scope=review_scope,
@@ -613,6 +617,29 @@ def _verify_saved_scope(
     context: ReplayContext, trace: dict[str, Any], payloads: dict[str, str]
 ) -> None:
     subject = _object(trace.get("subject"), "trace.subject")
+    if subject.get("provider") == "github" or any(
+        str(identity.provider) == "github" for identity in context.provider_identities
+    ):
+        try:
+            pr = identify_change_request(subject.get("prUrl", ""))
+            recorded = RepositoryIdentity.from_dict(subject.get("providerRepository"))
+        except ValueError as err:
+            raise ReplayError("invalid saved PR provider provenance") from err
+        if (
+            str(pr.repository.provider) != "github"
+            or subject.get("provider") != "github"
+            or subject.get("mode") != "pr"
+            or context.revision.mode != "pr"
+            or recorded != pr.repository
+            or context.provider_identities != (recorded,)
+            or subject.get("prId") != int(pr.locator)
+            or not isinstance(subject.get("remoteUrl"), str)
+            or normalize_remote_url(subject.get("remoteUrl", ""))
+            != context.repository.normalized_remote_url
+            or normalize_remote_url(recorded.canonical_url or "")
+            != context.repository.normalized_remote_url
+        ):
+            raise ReplayError("saved GitHub PR and replay provider identity disagree")
     scope = context.review_scope
     assert scope is not None
     if subject.get(REVIEW_SCOPE_KEY) != scope.to_dict():

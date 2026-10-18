@@ -82,4 +82,4 @@ def test_provider_url_identification_is_exact_and_unsupported_hosts_are_rejected
     with pytest.raises(ValueError, match="unsupported provider repository URL"):
         identify_repository("https://evil.example/dev.azure.com/org/project/_git/repo")
     with pytest.raises(ValueError, match="unsupported provider pull-request URL"):
-        identify_change_request("https://github.com/example/repo/pull/1")
+        identify_change_request("https://gitlab.com/example/repo/pull/1")

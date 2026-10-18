@@ -70,8 +70,8 @@ def test_inspect_bundle_reports_static_runtime_and_node_contract_evidence():
     node = payload["nodes"][0]
 
     assert configuration["executor"] == "dag"
-    assert configuration["publisher"] == "azure_devops"
-    assert configuration["publisherDeclaration"] == {"field": "sink", "legacy": True}
+    assert configuration["publisher"] == "auto"
+    assert configuration["publisherDeclaration"] == {"field": "publisher", "legacy": False}
     assert configuration["sinkCardinality"] == "one"
     assert configuration["plugins"]
     assert payload["capabilityEvidence"] == {

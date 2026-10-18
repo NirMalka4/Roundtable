@@ -26,9 +26,9 @@ branding:
 # 'dag' = the static acyclic scheduler. Absent ⇒ 'dag'.
 executor: dag
 
-# Post-graph output sink (resolved by output.sink.get_sink). 'azure_devops' =
-# publish findings to the reviewed ADO PR. Absent ⇒ 'azure_devops'.
-sink: azure_devops
+# The CLI resolves publication from saved PR provenance, outside the engine.
+# Unannotated custom graphs retain the legacy 'azure_devops' default.
+publisher: auto
 
 # Result-contract: how many out-degree-0 (sink) nodes the runnable graph is
 # expected to have (doctor Layer-11). 'one' = a single domain result read

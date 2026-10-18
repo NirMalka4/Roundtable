@@ -26,9 +26,11 @@ class RepositoryProvider(Protocol):
 
 _PROVIDERS: dict[str, RepositoryProvider | str] = {
     "azure_devops": "roundtable.ado.provider:AzureDevOpsProvider",
+    "github": "roundtable.github:GitHubProvider",
 }
 _GIT_AUTHORIZATION_RESOLVERS: dict[str, RemoteGitAuthorizationResolver | str] = {
     "azure_devops": "roundtable.ado_client:resolve_ado_git_authorization",
+    "github": "roundtable.github:resolve_git_authorization",
 }
 
 
@@ -65,7 +67,7 @@ def identify_repository(value: str) -> RepositoryIdentity:
         if (identity := get_provider(name).parse_repository(value)) is not None
     ]
     if len(matches) != 1:
-        raise ValueError(f"unsupported provider repository URL: {value!r}")
+        raise ValueError("unsupported provider repository URL (use a credential-free full URL)")
     return matches[0]
 
 
@@ -77,7 +79,7 @@ def identify_change_request(value: str) -> ChangeRequestIdentity:
         if (identity := get_provider(name).parse_change_request(value)) is not None
     ]
     if len(matches) != 1:
-        raise ValueError(f"unsupported provider pull-request URL: {value!r}")
+        raise ValueError("unsupported provider pull-request URL (use a credential-free full URL)")
     return matches[0]
 
 

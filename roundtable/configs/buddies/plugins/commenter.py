@@ -26,14 +26,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from roundtable.ado import (
+from roundtable.delivery import (
     AnchorDecision,
     PublishableFinding,
     normalize_repo_path,
     summary_stable_hash,
     watermark_hashed,
 )
-from roundtable.ado import clean_markdown as _clean
+from roundtable.delivery import clean_markdown as _clean
 from roundtable.extraction import Remediation
 from roundtable.runtime import get_agent_label
 
@@ -161,14 +161,43 @@ class BuddiesCommenter:
         *,
         published: Sequence[PublishableFinding] = (),
     ) -> str:
+        return self._summary(session_id, verdict, findings, published=published)
+
+    def render_planned_summary(
+        self,
+        session_id: str,
+        verdict: str,
+        findings: Sequence[PublishableFinding],
+        *,
+        published: Sequence[PublishableFinding] = (),
+    ) -> str:
+        """Use selected counts when delivery has not happened yet."""
+        # An existing subclass may customize only the original rendering seam.
+        if type(self).render_summary is not BuddiesCommenter.render_summary:
+            return self.render_summary(session_id, verdict, findings, published=published)
+        return self._summary(session_id, verdict, findings, published=published, planned=True)
+
+    def _summary(
+        self,
+        session_id: str,
+        verdict: str,
+        findings: Sequence[PublishableFinding],
+        *,
+        published: Sequence[PublishableFinding],
+        planned: bool = False,
+    ) -> str:
         lines = [
             watermark_hashed(_SUMMARY_ID, summary_stable_hash(session_id, findings)),
             self._ruling_heading(verdict),
             self._judge_intent(),
             self._judge_summary(),
             self._coverage_note(),
-            self._accounting(findings, published),
-            *self._claim_list("On the diff", self._posted(published), gist=False),
+            self._accounting(findings, published, status="selected" if planned else "posted"),
+            *self._claim_list(
+                "Selected for publication" if planned else "On the diff",
+                self._contexts_for_findings(published),
+                gist=False,
+            ),
             *self._claim_list(
                 "Held back by the severity floor", self._withheld(findings, published), gist=True
             ),
@@ -222,7 +251,11 @@ class BuddiesCommenter:
         return f"> ⚠️ **Degraded coverage** — {self._coverage.summary_line()}\n>{reasons}"
 
     def _accounting(
-        self, findings: Sequence[PublishableFinding], published: Sequence[PublishableFinding]
+        self,
+        findings: Sequence[PublishableFinding],
+        published: Sequence[PublishableFinding],
+        *,
+        status: str = "posted",
     ) -> str:
         """What was posted, and — just as important — what was not, and why.
 
@@ -234,7 +267,7 @@ class BuddiesCommenter:
             *_count_phrase(len(self._anchorless), "not tied to a changed line"),
             *_count_phrase(self._dismissed, "dismissed on review"),
         ]
-        head = _posted_line(self._contexts, published)
+        head = _posted_line(self._contexts, published, status=status)
         return head + ("\n" + " · ".join(withheld) if withheld else "")
 
     def _withheld(
@@ -252,14 +285,9 @@ class BuddiesCommenter:
             if finding.id not in posted and finding.id in self._contexts
         ]
 
-    def _posted(self, published: Sequence[PublishableFinding]) -> list[ClaimContext]:
-        """The claims that did get a thread of their own.
-
-        Indexed rather than left implicit: a reader landing on the verdict sees the
-        shape of the review — how many, of what kind, and where — without scrolling
-        the diff to discover it.
-        """
-        return [self._contexts[f.id] for f in published if f.id in self._contexts]
+    def _contexts_for_findings(self, findings: Sequence[PublishableFinding]) -> list[ClaimContext]:
+        """Map supplied findings to available claim contexts, retaining their order."""
+        return [self._contexts[f.id] for f in findings if f.id in self._contexts]
 
     def _claim_list(
         self, heading: str, contexts: Sequence[ClaimContext], *, gist: bool
@@ -424,7 +452,10 @@ def _covers(decision: AnchorDecision, evidence: ClaimEvidence) -> bool:
 
 # ─── Verdict-comment helpers ────────────────────────────────────────────────
 def _posted_line(
-    contexts: Mapping[str, ClaimContext], published: Sequence[PublishableFinding]
+    contexts: Mapping[str, ClaimContext],
+    published: Sequence[PublishableFinding],
+    *,
+    status: str = "posted",
 ) -> str:
     """``**5 suggestions posted**`` — or, when mixed, a bold total plus its breakdown.
 
@@ -433,8 +464,8 @@ def _posted_line(
     """
     parts = _breakdown_parts(contexts, published)
     if len(parts) == 1:
-        return f"**{parts[0]} posted**"
-    total = f"**{len(published)} {_plural('comment', len(published))} posted**"
+        return f"**{parts[0]} {status}**"
+    total = f"**{len(published)} {_plural('comment', len(published))} {status}**"
     return total + (f" · {', '.join(parts)}" if parts else "")
 
 

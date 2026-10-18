@@ -8,6 +8,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from roundtable.providers import (
     ChangeRequestIdentity,
+    ChangeRequestMetadata,
     ProviderId,
     RepositoryIdentity,
 )
@@ -141,6 +142,15 @@ def _identity(coords: _Coordinates) -> RepositoryIdentity:
 
 class AzureDevOpsProvider:
     id = "azure_devops"
+
+    def fetch_metadata(self, identity: ChangeRequestIdentity) -> ChangeRequestMetadata:
+        from roundtable.inputs import parse_pr_reference
+
+        from .metadata import fetch_pr_metadata
+
+        if identity.canonical_url is None:
+            raise ValueError("Azure DevOps PR identity requires a canonical URL")
+        return fetch_pr_metadata(parse_pr_reference(identity.canonical_url))
 
     def parse_repository(self, remote_url: str) -> RepositoryIdentity | None:
         coords = _repository_coordinates(remote_url)

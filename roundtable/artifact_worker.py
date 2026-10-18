@@ -24,7 +24,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     os.environ[ENV_VAR] = str(identity.root)
-    from roundtable.ado import PublishOptions, UnpublishOptions
+    from roundtable.delivery import PublishOptions, UnpublishOptions
 
     from .cli import _run_publish_for_session, _run_unpublish_for_session
 

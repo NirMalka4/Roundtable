@@ -11,7 +11,7 @@ ownership or extension contracts.
   packages through their facades; validate with
   `python scripts/check_package_boundaries.py` and affected contract tests.
 - Copilot and the deterministic mock are the only shipped backends; Azure DevOps
-  is the only shipped platform implementation. Do not add production providers
+  and GitHub.com are the shipped platforms. Do not add production providers
   or placeholders without an explicit requirement; use test fakes to prove
   neutral contracts and validate with `python scripts/gates.py`.
 - Bundles register enrichers, extractors, gates, projectors, and reports through

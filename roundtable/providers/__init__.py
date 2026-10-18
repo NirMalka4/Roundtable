@@ -2,6 +2,8 @@
 
 from .model import (
     ChangeRequestIdentity,
+    ChangeRequestMetadata,
+    ChangeRequestMetadataProvider,
     ProviderId,
     RemoteGitAuthorization,
     RemoteGitAuthorizationResolver,
@@ -21,6 +23,8 @@ from .registry import (
 
 __all__ = [
     "ChangeRequestIdentity",
+    "ChangeRequestMetadata",
+    "ChangeRequestMetadataProvider",
     "ProviderId",
     "RemoteGitAuthorization",
     "RemoteGitAuthorizationResolver",

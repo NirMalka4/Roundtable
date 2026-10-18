@@ -16,9 +16,7 @@ destination).
 
 from __future__ import annotations
 
-import json
 import sys
-from pathlib import Path
 
 from roundtable.decision import EXIT_ABORTED, EXIT_CLEAN, EXIT_ERROR
 from roundtable.delivery import (
@@ -27,107 +25,21 @@ from roundtable.delivery import (
     RetractRequest,
     get_projector,
 )
-from roundtable.review import OverlayKey
-from roundtable.types import REVIEW_COMPLETE_KEY
+from roundtable.delivery import (
+    read_subject as _read_subject,
+)
+from roundtable.delivery import (
+    recorded_artifacts_root as _recorded_artifacts_root,
+)
+from roundtable.delivery import (
+    review_complete as _review_complete,
+)
+from roundtable.delivery import (
+    session_results_from_trace as _session_results_from_trace,
+)
 
 from .publish_flow import PublishOptions, run_publish
 from .unpublish_flow import UnpublishOptions, run_unpublish
-
-
-def _session_results_from_trace(session_dir: str) -> dict:
-    """Reconstruct the per-agent map for the publish extractor.
-
-    Prefers the normalized ``raw_results.json`` for responses; falls back
-    to the slim trace's per-agent ``response`` field (persistence/trace.py).
-
-    The trace's failure facts (``valid``/``gate``/``attempts``/``attemptsDetail``) are
-    merged in either way. ``raw_results.json`` carries only ``response``, so reading it
-    alone makes an agent that timed out indistinguishable from one that said nothing —
-    and publishing is the surface where that distinction matters most, because a human
-    reads the PR comment and infers full coverage from it.
-    """
-    trace_agents = _trace_agent_records(session_dir)
-    raw_path = Path(session_dir) / "raw_results.json"
-    if raw_path.exists():
-        data = json.loads(raw_path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return {
-                key: {**trace_agents.get(key, {}), **value} if isinstance(value, dict) else value
-                for key, value in data.items()
-            }
-    return _trace_agent_records(session_dir, tolerant=False)
-
-
-_TRACE_FAILURE_FIELDS = ("valid", "gate", "attempts", "attemptsDetail")
-
-
-def _trace_agent_records(session_dir: str, *, tolerant: bool = True) -> dict:
-    """``{agent: {response, valid, gate, attempts, attemptsDetail}}`` from the trace.
-
-    ``tolerant`` when the trace is only enriching a ``raw_results.json`` that already
-    carries the responses: a session must still publish without it. Strict when the
-    trace IS the source, so an unreadable one still blocks loudly rather than
-    presenting as an empty run.
-    """
-    trace_path = Path(session_dir) / "trace.json"
-    try:
-        trace = json.loads(trace_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        if not tolerant:
-            raise
-        return {}
-    results: dict = {}
-    for agent in trace.get("agents", []):
-        if not isinstance(agent, dict) or not isinstance(agent.get("agent"), str):
-            continue
-        record = {"response": agent.get("response", "")}
-        record.update({f: agent[f] for f in _TRACE_FAILURE_FIELDS if f in agent})
-        results[agent["agent"]] = record
-    return results
-
-
-def _read_subject(session_dir: str) -> tuple[dict | None, dict | None]:
-    """Read the persisted ``subject`` + ``diffStat`` blocks from ``trace.json``.
-
-    Returns ``(subject, diff_stat)``; either is ``None`` when absent (a
-    pre-provenance session, or a review that predates the canonical subject block).
-    """
-    try:
-        trace = json.loads((Path(session_dir) / "trace.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None, None
-    subject = trace.get(OverlayKey.SUBJECT)
-    diff_stat = trace.get(OverlayKey.DIFF_STAT)
-    return (
-        subject if isinstance(subject, dict) else None,
-        diff_stat if isinstance(diff_stat, dict) else None,
-    )
-
-
-def _recorded_artifacts_root(session_dir: str) -> str | None:
-    """Read the effective artifacts root used when the session was created."""
-    try:
-        trace = json.loads((Path(session_dir) / "trace.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    provenance = trace.get(OverlayKey.PROVENANCE)
-    effective = provenance.get("effectiveConfig") if isinstance(provenance, dict) else None
-    if not isinstance(effective, list):
-        return None
-    for item in effective:
-        if isinstance(item, dict) and item.get("name") == "artifacts_dir":
-            value = item.get("value")
-            return value if isinstance(value, str) and value else None
-    return None
-
-
-def _review_complete(session_dir: str) -> bool | None:
-    try:
-        trace = json.loads((Path(session_dir) / "trace.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    complete = trace.get(REVIEW_COMPLETE_KEY)
-    return complete if isinstance(complete, bool) else None
 
 
 class AzureDevOpsPublisher:

@@ -1,7 +1,8 @@
 # Azure DevOps integration
 
-Azure DevOps is Roundtable's only shipped repository, publisher, adoption, and
-evaluation provider.
+Azure DevOps supports repository acquisition, publication, adoption, and
+evaluation. [GitHub.com](github.md) also supports PR acquisition and publication;
+adoption and evaluation remain Azure DevOps-only.
 
 ## Authentication
 
@@ -103,7 +104,7 @@ Azure DevOps adapter.
 
 ## Adoption
 
-Every completed real PR review with scope provenance persists a v2 adoption
+Every completed real Azure DevOps PR review with scope provenance persists a v2 adoption
 record locally and attempts to write a discovery label:
 
 ```text

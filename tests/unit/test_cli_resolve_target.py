@@ -92,7 +92,10 @@ def test_resolve_pr_url_bootstraps_without_inspecting_a_local_repo(
     assert built[0].mode == "remote"
     assert built[0].repo_path is None
     assert built[0].remote_url == REPO_URL
-    assert calls == [str(target.workspace.path)]
+    assert target.repo.name == "repo"
+    assert target.repo.remote_url == REPO_URL
+    assert target.repo.branch is None
+    assert calls == []
 
 
 def test_resolve_local_mode_builds_exact_local_request(monkeypatch, tmp_path: Path) -> None:
