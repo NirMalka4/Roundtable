@@ -176,6 +176,9 @@ def _agent_row(key: str, oc: Any) -> dict[str, Any]:
     }
     if reasoning_effort:
         row["reasoningEffort"] = reasoning_effort
+    activation_attempts = _get(oc, "activation_attempts", "activationAttempts")
+    if activation_attempts is not None:
+        row["activationAttempts"] = list(activation_attempts)
     return row
 
 
@@ -221,6 +224,10 @@ def _attempt_row(ad: Any) -> dict[str, Any]:
         **_billing_metrics(usage),
         **_token_metrics(usage),
     }
+    if isinstance(ad, Mapping) and "step_index" in ad:
+        row.update(
+            stepIndex=ad["step_index"], passIndex=ad["pass_index"], itemIndex=ad["item_index"]
+        )
     reasoning_effort = _attempt_field(ad, "reasoning_effort", "reasoningEffort")
     if reasoning_effort:
         row["reasoningEffort"] = reasoning_effort
@@ -308,7 +315,9 @@ def _performance(rows: list[dict[str, Any]]) -> dict[str, Any]:
     by_wall = sorted(rows, key=lambda r: r["wallClockMs"], reverse=True)[:_TOP_N]
     by_api = sorted(rows, key=lambda r: r["apiDurationMs"], reverse=True)[:_TOP_N]
     retries = sorted(
-        (r for r in rows if r["attempts"] > 1), key=lambda r: r["attempts"], reverse=True
+        (r for r in rows if _max_invocation_attempts(r) > 1),
+        key=_max_invocation_attempts,
+        reverse=True,
     )[:_TOP_N]
     return {
         "slowestByWallMs": [
@@ -317,15 +326,22 @@ def _performance(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "slowestByApiMs": [
             {"agent": r["agent"], "apiDurationMs": r["apiDurationMs"]} for r in by_api
         ],
-        "longestRetries": [{"agent": r["agent"], "attempts": r["attempts"]} for r in retries],
+        "longestRetries": [
+            {"agent": r["agent"], "attempts": _max_invocation_attempts(r)} for r in retries
+        ],
     }
+
+
+def _max_invocation_attempts(row: dict[str, Any]) -> int:
+    return max(row.get("activationAttempts") or [row["attempts"]])
 
 
 def _validation_tax(rows: list[dict[str, Any]]) -> dict[str, Any]:
     histogram: dict[str, int] = {}
     billing_on_rejects = NOT_APPLICABLE_BILLING
     for r in rows:
-        histogram[str(r["attempts"])] = histogram.get(str(r["attempts"]), 0) + 1
+        for attempts in r.get("activationAttempts", [r["attempts"]]):
+            histogram[str(attempts)] = histogram.get(str(attempts), 0) + 1
         for ad in r["attemptsDetail"]:
             if ad["outcome"] not in {"valid", "raw_output", "submission_valid"}:
                 billing_on_rejects = billing_on_rejects.merge(
@@ -334,7 +350,7 @@ def _validation_tax(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "attemptsHistogram": dict(sorted(histogram.items())),
         "billingOnRejects": billing_on_rejects.to_dict(),
-        "retriedAgents": [r["agent"] for r in rows if r["attempts"] > 1],
+        "retriedAgents": [r["agent"] for r in rows if _max_invocation_attempts(r) > 1],
     }
 
 

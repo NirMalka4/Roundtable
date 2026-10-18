@@ -145,6 +145,9 @@ class ReportModel:
     warnings: list[str] = field(default_factory=list)
     # Every MCP tool the run's registry could serve, CLI-named (see snapshot.py).
     mcp_tool_inventory: list[str] = field(default_factory=list)
+    execution: dict = field(default_factory=dict)
+    activations: list[dict] = field(default_factory=list)
+    feedback_edges: list[dict] = field(default_factory=list)
 
 
 def _read_json(path: Path) -> dict | None:
@@ -204,8 +207,12 @@ def _fallback_description(runtime: str, system_md: str | None) -> str | None:
 
 def _merge_attempts_detail(usage_attempts: list[dict], trace_attempts: list[dict]) -> list[dict]:
     """Join analytics-rich usage attempts with trace-only diagnostic fields."""
+
+    def identity(item: dict) -> tuple:
+        return item.get("stepIndex"), item.get("attempt")
+
     trace_by_attempt = {
-        item.get("attempt"): item
+        identity(item): item
         for item in trace_attempts
         if isinstance(item, dict) and item.get("attempt") is not None
     }
@@ -214,13 +221,13 @@ def _merge_attempts_detail(usage_attempts: list[dict], trace_attempts: list[dict
     for item in usage_attempts:
         if not isinstance(item, dict):
             continue
-        attempt = item.get("attempt")
+        attempt = identity(item)
         merged.append({**trace_by_attempt.get(attempt, {}), **item})
         seen.add(attempt)
     merged.extend(
         dict(item)
         for item in trace_attempts
-        if isinstance(item, dict) and item.get("attempt") not in seen
+        if isinstance(item, dict) and identity(item) not in seen
     )
     return merged
 
@@ -287,6 +294,19 @@ def load_report_model(
     graph = snapshot.agents
     per_agent = {a.get("agent"): a for a in usage.get("perAgent", []) if a.get("agent")}
     trace_agents = {a.get("agent"): a for a in trace.get("agents", []) if a.get("agent")}
+    execution = trace.get("execution") or {}
+    finalized = execution.get("finalizedKeys")
+    history_attempts: dict[str, list[dict]] = {}
+    for activation in trace.get("activations") or []:
+        for attempt in (activation.get("outcome") or {}).get("attemptsDetail") or []:
+            history_attempts.setdefault(activation["nodeKey"], []).append(
+                {
+                    **attempt,
+                    "stepIndex": activation["stepIndex"],
+                    "passIndex": activation.get("passIndex"),
+                    "itemIndex": activation.get("itemIndex"),
+                }
+            )
 
     # Node set = union of everything that left a footprint in the artifacts.
     keys: list[str] = []
@@ -318,10 +338,16 @@ def load_report_model(
         usage_obj = ta.get("usage") or {}
         node.valid = pa.get("valid", ta.get("valid"))
         node.gate = pa.get("gate", ta.get("gate"))
+        if key in (trace.get("execution") or {}).get("skippedKeys", []):
+            node.valid = None
+            node.gate = "skipped"
+        elif finalized is not None and key not in finalized:
+            node.valid = None
+            node.gate = "unfinished"
         node.attempts = pa.get("attempts", ta.get("attempts"))
         node.attempts_detail = _merge_attempts_detail(
             list(pa.get("attemptsDetail") or []),
-            list(ta.get("attemptsDetail") or []),
+            history_attempts.get(key, list(ta.get("attemptsDetail") or [])),
         )
         node.submission_status = pa.get("submissionStatus", ta.get("submissionStatus"))
         node.models = list(pa.get("models") or [])  # legacy sessions
@@ -348,7 +374,9 @@ def load_report_model(
         node.session_duration_ms = pa.get("sessionDurationMs", usage_obj.get("sessionDurationMs"))
         node.wall_clock_ms = pa.get("wallClockMs", ta.get("wallClockMs"))
         node.tool_count = pa.get("toolCount")
-        node.tool_stats = dict(ta.get("toolStats") or {})
+        # New sessions account over the full activation history. The per-node
+        # trace remains the final invocation, not a synthetic usage accumulator.
+        node.tool_stats = {} if execution else dict(ta.get("toolStats") or {})
         if not node.tool_stats and node.attempts_detail:
             # trace toolStats is usually absent; derive the per-tool histogram
             # from each attempt's calls (``toolCalls`` names, or ``toolsInvoked``).
@@ -380,6 +408,13 @@ def load_report_model(
                 node.models = list(manifest["modelsTried"])
             if node.final_model is None:
                 node.final_model = manifest.get("model")
+        if finalized is not None and key not in finalized:
+            # Historical attempt/tool facts remain visible, but a prior pass's
+            # dumped response is not a final logical output.
+            node.context_md = None
+            node.response_md = None
+        elif finalized is not None:
+            node.response_md = ta.get("response") or None
         node.description = info.description if info else None
         node.declared_tools = list(info.declared_tools) if info else []
         node.declared_mcp_tools = list(info.declared_mcp_tools) if info else []
@@ -392,10 +427,15 @@ def load_report_model(
 
     edges: list[Edge] = []
     edge_keys: set[tuple[str, str]] = set()
+    feedback_pairs = {
+        (edge["from"], info.key) for info in graph.values() for edge in info.feedback_edges
+    }
     for node in nodes:
         if node.context_md:
             observed = _parse_edges(node.key, node.context_md, label_map, known, warnings)
             for edge in observed:
+                if (edge.src, edge.dst) in feedback_pairs:
+                    continue  # Feedback is shown separately, not as a forward layout edge.
                 edges.append(edge)
                 edge_keys.add((edge.src, edge.dst))
         # Topology-agnostic: the report DAG must reflect the DECLARED graph, not only
@@ -466,4 +506,11 @@ def load_report_model(
         edges=edges,
         warnings=warnings,
         mcp_tool_inventory=list(snapshot.mcp_tool_inventory),
+        execution=trace.get("execution") or {},
+        activations=trace.get("activations") or [],
+        feedback_edges=[
+            {**edge, "to": info.key}
+            for info in snapshot.agents.values()
+            for edge in info.feedback_edges
+        ],
     )

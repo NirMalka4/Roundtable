@@ -1,0 +1,40 @@
+name: cyclic-workflow
+executor: cyclic
+publisher: null
+sink_cardinality: one
+plugins:
+  - tests.fixtures.cyclic_workflow.plugin
+agents:
+  - key: Source
+    emoji: ""
+    kind: source
+  - key: Reviewer
+    agent_id: cyclic-reviewer
+    display_name: Reviewer
+    emoji: ""
+    kind: code
+    code_fn: cyclic_fixture_reviewer
+    edges:
+      - from: Source
+      - from: Challenger
+        backward: true
+        max_iterations: 3
+        when: {field: needs_revision, equals: true}
+  - key: Challenger
+    agent_id: cyclic-challenger
+    display_name: Challenger
+    emoji: ""
+    kind: code
+    code_fn: cyclic_fixture_challenger
+    output_schema: feedback.schema.yaml
+    edges:
+      - from: Reviewer
+  - key: Summary
+    agent_id: cyclic-summary
+    display_name: Summary
+    emoji: ""
+    kind: code
+    code_fn: cyclic_fixture_summary
+    edges:
+      - from: Reviewer
+      - from: Challenger

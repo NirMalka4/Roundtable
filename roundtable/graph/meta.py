@@ -59,7 +59,44 @@ def _duplicate_agent_key_diagnostics(data: Any) -> list[str]:
 def validate_config_document(data: Any) -> list[str]:
     diagnostics = format_schema_errors(list(_meta_validator().iter_errors(data)))
     structural = [f"config structure: {d.path or '<root>'}: {d.message}" for d in diagnostics]
-    return [*structural, *_duplicate_agent_key_diagnostics(data)]
+    return [*structural, *_duplicate_agent_key_diagnostics(data), *_loop_grammar_diagnostics(data)]
+
+
+def _loop_grammar_diagnostics(data: Any) -> list[str]:
+    if not isinstance(data, dict):
+        return []
+    errors: list[str] = []
+    agents = data.get("agents")
+    if not isinstance(agents, list):
+        return errors
+    for agent in agents:
+        if not isinstance(agent, dict):
+            continue
+        edges = agent.get("edges")
+        if not isinstance(edges, list):
+            continue
+        for edge in edges:
+            if not isinstance(edge, dict):
+                continue
+            prefix = f"{agent.get('key')}: "
+            if "max_iterations" in edge:
+                if type(edge["max_iterations"]) is not int or edge["max_iterations"] < 1:
+                    errors.append(prefix + "max_iterations must be a positive integer")
+                if not edge.get("backward"):
+                    errors.append(prefix + "max_iterations requires backward: true")
+                if data.get("executor", "dag") != "cyclic":
+                    errors.append(prefix + "max_iterations requires executor: cyclic")
+            if data.get("executor") == "cyclic" and "budget" in edge:
+                errors.append(
+                    prefix + "legacy budget is not supported by cyclic; use max_iterations"
+                )
+            if (
+                data.get("executor") == "cyclic"
+                and edge.get("backward")
+                and "max_iterations" not in edge
+            ):
+                errors.append(prefix + "feedback requires a positive integer max_iterations")
+    return errors
 
 
 def validate_config_meta(path: Path | None = None) -> list[str]:

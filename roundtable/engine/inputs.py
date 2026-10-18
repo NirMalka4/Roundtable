@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from roundtable.graph import GraphEntry
@@ -43,4 +43,25 @@ def default_agent_input(
         outcome = snapshot.get(edge.source)
         if outcome is not None and outcome.valid and outcome.response:
             sections.append(outcome.response)
-    return AgentInput("\n\n".join(sections))
+    return AgentInput(
+        "\n\n".join(sections),
+        {
+            "upstream_responses": {
+                edge.source: outcome.response
+                for edge in entry.forward_edges
+                if edge.source in scheduled
+                and (outcome := snapshot.get(edge.source)) is not None
+                and outcome.valid
+            },
+        },
+    )
+
+
+def effective_entry(entry: GraphEntry, *, feedback_available: bool) -> GraphEntry:
+    """Present only this invocation's data edges to all existing input consumers."""
+    edges = tuple(
+        replace(edge, backward=False, when=None, max_iterations=None) if edge.backward else edge
+        for edge in entry.edges
+        if not edge.backward or feedback_available
+    )
+    return replace(entry, edges=edges)

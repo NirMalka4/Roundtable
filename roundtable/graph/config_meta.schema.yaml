@@ -290,6 +290,10 @@ $defs:
       budget:
         type: integer
         description: "Max re-activations for a backward revise loop (requires backward: true)."
+      max_iterations:
+        type: integer
+        minimum: 1
+        description: "Total passes including the initial pass (requires backward: true and executor: cyclic)."
 
   fan_out:
     type: object

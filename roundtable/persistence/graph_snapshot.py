@@ -59,7 +59,7 @@ def _expand_mcp_grant(tools: tuple[str, ...] | None) -> tuple[str, ...]:
 
 def build_graph_snapshot(configuration: Configuration | None = None) -> GraphSnapshot:
     """Capture the current agent graph as an engine-neutral snapshot."""
-    from roundtable.graph import get_configuration
+    from roundtable.graph import get_configuration, predicate_to_dict
     from roundtable.mcp import cli_tool_inventory
 
     cfg = configuration or get_configuration()
@@ -77,6 +77,17 @@ def build_graph_snapshot(configuration: Configuration | None = None) -> GraphSna
             display_name=entry.display_name,
             declared_tools=tuple(entry.tools or ()),
             declared_mcp_tools=_expand_mcp_grant(entry.tools),
+            feedback_edges=tuple(
+                {
+                    "from": edge.source,
+                    "active": cfg.executor == "cyclic",
+                    "budget": edge.budget,
+                    "maxIterations": edge.max_iterations,
+                    "when": predicate_to_dict(edge.when) if edge.when else None,
+                }
+                for edge in entry.edges
+                if edge.backward
+            ),
         )
     return GraphSnapshot(
         agents=agents,

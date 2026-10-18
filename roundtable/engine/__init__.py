@@ -13,7 +13,7 @@ from .agent_runner import (
 from .core import Engine, RunOptions
 from .executor import Executor, get_executor
 from .inputs import AgentInput, AgentInputBuilder, default_agent_input
-from .model import Activation, RunResult, SchedulerResult, _runnable_graph_entries
+from .model import Activation, LoopExit, RunResult, SchedulerResult, _runnable_graph_entries
 from .nodes import (
     NODE_HANDLERS,
     NodeContext,
@@ -33,6 +33,7 @@ __all__ = [
     "Backend",
     "Engine",
     "Executor",
+    "LoopExit",
     "NodeContext",
     "RunOptions",
     "RunResult",

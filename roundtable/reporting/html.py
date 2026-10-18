@@ -568,7 +568,7 @@ def render_html(model: ReportModel) -> str:
     payload = {n.key: _node_payload(n, bundle_map) for n in model.nodes}
     data_json = json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c")
     svg = _svg(model, layout)
-    overview = _overview(model)
+    overview = _overview(model) + _execution_summary(model)
     warnings_html = ""
     if model.warnings:
         items = "".join(f"<li>{html.escape(w)}</li>" for w in model.warnings)
@@ -583,6 +583,51 @@ def render_html(model: ReportModel) -> str:
         warnings=warnings_html,
         data_json=data_json,
     )
+
+
+def _execution_summary(model: ReportModel) -> str:
+    if not model.execution.get("loops") and not model.feedback_edges:
+        return ""
+    lines = ["<section class='card'><h2>Loop execution</h2><ul>"]
+    for loop in model.execution.get("loops", []):
+        summary = f"{loop['entry']}: {loop['passes']} pass(es), {loop['reason']}"
+        lines.append(f"<li>{html.escape(summary)}</li>")
+    for edge in model.feedback_edges:
+        active = edge.get("active", edge.get("maxIterations") is not None)
+        policy = (
+            f"total-pass limit {edge.get('maxIterations')}"
+            if active
+            else f"inert under DAG; legacy additional-activation budget {edge.get('budget')}"
+        )
+        summary = f"Feedback: {edge['from']} -> {edge['to']}; {policy}"
+        if active and edge.get("when"):
+            summary += f"; repeat while {json.dumps(edge['when'], sort_keys=True)}"
+        lines.append(f"<li>{html.escape(summary)}</li>")
+    skipped = model.execution.get("skippedKeys", [])
+    if skipped:
+        lines.append(f"<li>Final skipped nodes: {html.escape(', '.join(skipped))}</li>")
+    if model.execution.get("budgetHit"):
+        lines.append("<li>Global activation budget exhausted; run incomplete.</li>")
+    elif model.execution.get("complete") is False:
+        lines.append("<li>Run incomplete: loop feedback unavailable.</li>")
+    lines.append("</ul><details><summary>Ordered activation history</summary><ol>")
+    for activation in model.activations:
+        outcome = activation.get("outcome") or {}
+        identity = (
+            f"pass {activation['passIndex']}"
+            if activation.get("passIndex") is not None
+            else "outside loops"
+        )
+        if activation.get("itemIndex") is not None:
+            identity += f", map item {activation['itemIndex']}"
+        summary = (
+            f"{activation['nodeKey']} #{activation['stepIndex']}, "
+            f"{identity}: "
+            f"{'valid' if outcome.get('valid') else outcome.get('gate') or 'invalid'}"
+        )
+        lines.append(f"<li>{html.escape(summary)}</li>")
+    lines.append("</ol></details></section>")
+    return "".join(lines)
 
 
 _TEMPLATE = """<!DOCTYPE html>
