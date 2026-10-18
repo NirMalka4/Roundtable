@@ -189,7 +189,12 @@ class Ownership:
         if set(facts) != expected_keys or any(facts[k] != v for k, v in self.envelope().items()):
             return None
         identity, semantic = facts["identity"], facts["semanticHash"]
-        if not isinstance(identity, str) or targets.get(identity) != semantic:
+        if (
+            not isinstance(identity, str)
+            or identity not in targets
+            or not isinstance(semantic, str)
+            or targets[identity] != semantic
+        ):
             return None
         if facts["bodySha256"] != hashlib.sha256(body[marker.end() :].encode()).hexdigest():
             return None

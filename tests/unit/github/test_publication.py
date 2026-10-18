@@ -451,6 +451,73 @@ def test_edited_forged_malformed_other_author_and_reply_comments_are_preserved(
     assert not any(c[1].endswith(f"/{protected_id}") for c in client.calls if c[0] == "DELETE")
 
 
+@pytest.mark.parametrize("family", ["review", "issue"])
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(
+    ("identity_kind", "semantic_hash"),
+    [
+        ("unknown", None),
+        ("unknown", "expected"),
+        ("known", None),
+        ("known", 42),
+        ("known", False),
+        ("known", []),
+        ("known", {}),
+        ("known", "wrong"),
+        ("known", "expected"),
+    ],
+)
+def test_retraction_requires_known_identity_and_string_hash_without_losing_valid_comments(
+    plan,
+    subject,
+    configuration,
+    client,
+    tmp_path,
+    family,
+    dry_run,
+    identity_kind,
+    semantic_hash,
+):
+    published = publish(plan, subject, configuration, client, tmp_path)
+    protected = client.comments[family][0]
+    header, visible = protected["body"].split(" -->\n\n", 1)
+    facts = json.loads(header.removeprefix("<!-- Roundtable-GitHub:v1:"))
+    facts["identity"] = facts["identity"] if identity_kind == "known" else "unknown-finding"
+    facts["semanticHash"] = facts["semanticHash"] if semantic_hash == "expected" else semantic_hash
+    protected["body"] = (
+        "<!-- Roundtable-GitHub:v1:"
+        + json.dumps(facts, sort_keys=True, separators=(",", ":"))
+        + " -->\n\n"
+        + visible
+    )
+    before = copy.deepcopy(client.comments)
+    intact = identity_kind == "known" and semantic_hash == "expected"
+    expected = {
+        (r.family, r.comment_id)
+        for r in published.results
+        if intact or r.comment_id != protected["id"]
+    }
+    client.calls.clear()
+    report = retract(plan, subject, client, tmp_path, dry_run=dry_run)
+    assert report.ok
+    assert {(r.family, r.comment_id) for r in report.results} == expected
+    assert {r.status for r in report.results} == {"planned" if dry_run else "removed"}
+    if dry_run:
+        assert client.comments == before
+        assert not any(c[0] in {"POST", "DELETE"} for c in client.calls)
+    else:
+        assert client.comments == {
+            name: [before[family][0]] if name == family and not intact else []
+            for name in ("review", "issue")
+        }
+        assert protected["body"] == before[family][0]["body"]
+        root = "/repos/contoso/examplerepo"
+        assert {c[1] for c in client.calls if c[0] == "DELETE"} == {
+            f"{root}/{'pulls' if kind == 'review' else 'issues'}/comments/{comment_id}"
+            for kind, comment_id in expected
+        }
+
+
 @pytest.mark.parametrize(
     ("status", "expected"), [(404, "absent"), (403, "failed"), (500, "failed"), (None, "failed")]
 )

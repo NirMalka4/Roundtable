@@ -303,6 +303,105 @@ def test_equivalent_github_override_retains_saved_canonical_target(tmp_path, sub
     ) == PublicationTarget("github", PR_URL)
 
 
+@pytest.fixture
+def ado_dispatch_session(tmp_path, monkeypatch, subject):
+    from roundtable.delivery import PublishOutcome
+    from roundtable.graph import describe_active_configuration
+
+    saved_url = "https://dev.azure.com/o/p/_git/r/pullrequest/42"
+    remote = "https://dev.azure.com/o/p/_git/r"
+    subject.update(
+        provider="azure_devops",
+        prUrl=saved_url,
+        prId=42,
+        remoteUrl=remote,
+        providerRepository=cli.identify_repository(remote).to_dict(),
+    )
+    (tmp_path / "trace.json").write_text(json.dumps({"subject": subject}), encoding="utf-8")
+    (tmp_path / "configuration.json").write_text(
+        json.dumps(describe_active_configuration()),
+        encoding="utf-8",
+    )
+    requests, resolutions = [], []
+    publisher = SimpleNamespace(
+        publish=lambda request: requests.append(("publish", request)) or PublishOutcome(True, 0),
+        retract=lambda request: requests.append(("unpublish", request)) or PublishOutcome(True, 0),
+    )
+
+    def get_publisher(name):
+        resolutions.append(name)
+        return publisher
+
+    monkeypatch.setattr("roundtable.delivery.get_publisher", get_publisher)
+    return tmp_path, requests, resolutions
+
+
+@pytest.mark.parametrize("operation", ["publish", "unpublish"])
+@pytest.mark.parametrize(
+    "override",
+    [
+        "https://dev.azure.com/o/p/_git/r/pullrequest/42",
+        "https://dev.azure.com/o/P/_git/R/pullrequest/42",
+        "https://dev.azure.com/O/P/_git/R/pullrequest/42",
+        "https://o.visualstudio.com/p/_git/r/pullrequest/42",
+        "https://o.visualstudio.com/DefaultCollection/P/_git/R/pullrequest/42",
+    ],
+)
+def test_equivalent_ADO_overrides_dispatch_saved_canonical_target(
+    ado_dispatch_session,
+    operation,
+    override,
+):
+    session, requests, resolutions = ado_dispatch_session
+    options = (
+        PublishOptions(pr_override=override)
+        if operation == "publish"
+        else UnpublishOptions(pr_override=override)
+    )
+    assert getattr(cli, f"_run_{operation}_for_session")(str(session), options) == 0
+    assert resolutions == ["azure_devops"]
+    assert [(name, request.target, request.options) for name, request in requests] == [
+        (
+            operation,
+            PublicationTarget(
+                "azure_devops",
+                "https://dev.azure.com/o/p/_git/r/pullrequest/42",
+            ),
+            options,
+        ),
+    ]
+    assert requests[0][1].session_dir == session
+
+
+@pytest.mark.parametrize("operation", ["publish", "unpublish"])
+@pytest.mark.parametrize(
+    "override",
+    [
+        "https://dev.azure.com/other/p/_git/r/pullrequest/42",
+        "https://dev.azure.com/o/other/_git/r/pullrequest/42",
+        "https://dev.azure.com/o/p/_git/other/pullrequest/42",
+        "https://dev.azure.com/o/p/_git/r/pullrequest/43",
+        "https://other.visualstudio.com/p/_git/r/pullrequest/42",
+        "https://github.com/o/r/pull/42",
+    ],
+)
+def test_different_ADO_override_is_blocked_before_publish_or_retract_dispatch(
+    ado_dispatch_session,
+    operation,
+    override,
+    capsys,
+):
+    session, requests, resolutions = ado_dispatch_session
+    options = (
+        PublishOptions(pr_override=override)
+        if operation == "publish"
+        else UnpublishOptions(pr_override=override)
+    )
+    assert getattr(cli, f"_run_{operation}_for_session")(str(session), options) == cli.EXIT_BAD_ARGS
+    assert "override targets a different repository or pull request" in capsys.readouterr().err
+    assert requests == [] and resolutions == []
+
+
 def test_github_adoption_retry_is_explicitly_unsupported(tmp_path, subject, monkeypatch, capsys):
     (tmp_path / "trace.json").write_text(json.dumps({"subject": subject}), encoding="utf-8")
     monkeypatch.setattr("roundtable.ado.retry_record", lambda _: pytest.fail("ADO-only write"))

@@ -1769,6 +1769,18 @@ def _run_publish_for_session(
     ).exit_code
 
 
+def _same_publication_target(saved: ChangeRequestIdentity, chosen: ChangeRequestIdentity) -> bool:
+    if saved.repository.provider != chosen.repository.provider:
+        return False
+    if str(saved.repository.provider) == "azure_devops":
+        from roundtable.ado import canonical_pr_identity
+
+        return canonical_pr_identity(
+            parse_pr_reference(chosen.canonical_url or "")
+        ) == canonical_pr_identity(parse_pr_reference(saved.canonical_url or ""))
+    return saved.repository.locator == chosen.repository.locator and saved.locator == chosen.locator
+
+
 def _publication_target(session_dir: str, override: str | None) -> PublicationTarget | None:
     from roundtable.delivery import PublicationTarget, read_subject
 
@@ -1793,11 +1805,7 @@ def _publication_target(session_dir: str, override: str | None) -> PublicationTa
         else:
             ref = parse_pr_reference(override, saved.get("remoteUrl"))
             chosen = identify_change_request(f"{ado_clone_url(ref)}/pullrequest/{ref.pr_id}")
-        if identity is not None and (
-            chosen.repository.provider != identity.repository.provider
-            or chosen.repository.locator != identity.repository.locator
-            or chosen.locator != identity.locator
-        ):
+        if identity is not None and not _same_publication_target(identity, chosen):
             raise ValueError("--pr override targets a different repository or pull request")
         if str(chosen.repository.provider) == "github" and identity is None:
             raise ValueError(

@@ -121,6 +121,7 @@ class GitHubClient:
                         )
                     return (json.loads(data) if data else None), response.headers
             except urllib.error.HTTPError as err:
+                err.close()
                 if err.code in {502, 503, 504} and attempt + 1 < attempts:
                     self._sleep(0.25 * (attempt + 1))
                     continue

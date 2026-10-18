@@ -195,7 +195,7 @@ class BuddiesCommenter:
             self._accounting(findings, published, status="selected" if planned else "posted"),
             *self._claim_list(
                 "Selected for publication" if planned else "On the diff",
-                self._posted(published),
+                self._contexts_for_findings(published),
                 gist=False,
             ),
             *self._claim_list(
@@ -285,14 +285,9 @@ class BuddiesCommenter:
             if finding.id not in posted and finding.id in self._contexts
         ]
 
-    def _posted(self, published: Sequence[PublishableFinding]) -> list[ClaimContext]:
-        """The claims that did get a thread of their own.
-
-        Indexed rather than left implicit: a reader landing on the verdict sees the
-        shape of the review — how many, of what kind, and where — without scrolling
-        the diff to discover it.
-        """
-        return [self._contexts[f.id] for f in published if f.id in self._contexts]
+    def _contexts_for_findings(self, findings: Sequence[PublishableFinding]) -> list[ClaimContext]:
+        """Map supplied findings to available claim contexts, retaining their order."""
+        return [self._contexts[f.id] for f in findings if f.id in self._contexts]
 
     def _claim_list(
         self, heading: str, contexts: Sequence[ClaimContext], *, gist: bool

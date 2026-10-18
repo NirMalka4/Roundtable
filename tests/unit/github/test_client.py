@@ -49,7 +49,7 @@ def http_error(code):
             "X-RateLimit-Remaining": "0",
             "Retry-After": "60",
         },
-        None,
+        io.BytesIO(b"secret-token response"),
     )
 
 
@@ -123,20 +123,68 @@ def test_error_statuses_are_typed_sanitized_and_not_blindly_retried(status):
 
 
 @pytest.mark.parametrize(
-    "error",
+    "error_factory",
     [
-        http_error(502),
-        http_error(503),
-        http_error(504),
-        TimeoutError("secret-token"),
-        http.client.IncompleteRead(b"private response"),
-        http.client.RemoteDisconnected("secret-token"),
+        lambda: http_error(502),
+        lambda: http_error(503),
+        lambda: http_error(504),
+        lambda: TimeoutError("secret-token"),
+        lambda: http.client.IncompleteRead(b"private response"),
+        lambda: http.client.RemoteDisconnected("secret-token"),
     ],
 )
-def test_safe_reads_have_bounded_retries(error):
-    client, calls, sleeps = transport([error, error, ({"id": 1}, {})])
+def test_safe_reads_have_bounded_retries(error_factory):
+    client, calls, sleeps = transport([error_factory(), error_factory(), ({"id": 1}, {})])
     assert client.get("/user") == {"id": 1}
     assert len(calls) == 3 and sleeps == [0.25, 0.5]
+
+
+@pytest.mark.parametrize(
+    ("method", "statuses", "succeeds", "backoff"),
+    [
+        ("GET", [403], False, []),
+        ("GET", [503], True, [0.25]),
+        ("GET", [502, 503, 504], False, [0.25, 0.5]),
+        ("POST", [503], False, []),
+    ],
+)
+def test_http_error_streams_close_before_retry_or_return_to_caller(
+    method,
+    statuses,
+    succeeds,
+    backoff,
+):
+    failures = [http_error(status) for status in statuses]
+    streams = [error.fp for error in failures]
+    calls, sleeps = [], []
+
+    def open(request, **kwargs):
+        assert all(stream.closed for stream in streams[: len(calls)])
+        calls.append(request)
+        if len(calls) <= len(failures):
+            raise failures[len(calls) - 1]
+        return Response({"id": 7}, request.full_url)
+
+    client = GitHubClient(
+        token_resolver=lambda: "secret-token",
+        opener=SimpleNamespace(open=open),
+        sleep=sleeps.append,
+    )
+    if succeeds:
+        assert client.get("/user") == {"id": 7}
+    else:
+        with pytest.raises(GitHubError) as error:
+            if method == "POST":
+                client.post("/comments", {"body": "synthetic"})
+            else:
+                client.get("/user")
+        assert error.value.status == statuses[-1]
+        assert error.value.ambiguous == (method == "POST")
+        assert "TEST:ID" in str(error.value) and "Retry-After=60" in str(error.value)
+        assert "secret-token" not in str(error.value)
+    assert all(stream.closed for stream in streams)
+    assert len(calls) == len(failures) + int(succeeds)
+    assert sleeps == backoff
 
 
 @pytest.mark.parametrize(
