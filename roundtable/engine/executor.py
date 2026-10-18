@@ -1,10 +1,9 @@
 """executor: the pluggable graph-execution strategy seam.
 
 An :class:`Executor` turns a graph (``entries``) plus per-run inputs into a
-:class:`SchedulerResult`. The DAG scheduler is the sole strategy today
-(:class:`DagExecutor`); iterative / other strategies plug in behind this same
-contract and are selected by a config's ``executor:`` key (wired in the executor
-registry, a following increment).
+:class:`SchedulerResult`. The default :class:`DagExecutor` preserves asynchronous
+readiness; opt-in :class:`CyclicExecutor` repeats bounded, disjoint regions using
+stable ready waves. Both share the node handlers and activation/result contract.
 
 Separation of concerns:
 
@@ -65,7 +64,7 @@ class Executor(Protocol):
 
 
 class DagExecutor:
-    """The pure dependency-driven DAG executor — the sole strategy today.
+    """The default pure dependency-driven DAG executor.
 
     A thin adapter over :func:`run_graph_dag` so callers depend on the
     :class:`Executor` seam rather than a concrete function.
@@ -85,6 +84,11 @@ class DagExecutor:
         from roundtable.graph import find_dep_cycle
 
         by_key = {e.key: e for e in entries}
+        active = [
+            e.key for e in entries if any(edge.max_iterations is not None for edge in e.edges)
+        ]
+        if active:
+            return [f"{', '.join(active)}: max_iterations requires executor: cyclic"]
         cycle = find_dep_cycle(by_key, set(by_key))
         if cycle:
             return ["dependency cycle: " + " -> ".join(cycle)]
@@ -103,11 +107,35 @@ class DagExecutor:
         return sorted(keys - consumed)
 
 
-# ─── Registry ───────────────────────────────────────────────────────────────
-# Maps a config's ``executor:`` name to its strategy class. Mirrors the enricher /
-# node-handler registries: one home, resolved by name. New strategies register here.
+class CyclicExecutor:
+    """Bounded whole-region repetition with explicit previous-pass feedback."""
+
+    name = "cyclic"
+
+    def run(self, **kwargs: Any) -> SchedulerResult:
+        from .cyclic_scheduler import run_graph_cyclic
+
+        return run_graph_cyclic(**kwargs)
+
+    def validate(self, entries: Sequence[GraphEntry]) -> list[str]:
+        from .topology import analyze_topology
+
+        try:
+            analyze_topology(entries)
+        except ValueError as error:
+            return [str(error)]
+        return []
+
+    def sinks(self, entries: Sequence[GraphEntry]) -> list[str]:
+        from .topology import analyze_topology
+
+        return list(analyze_topology(entries).sinks)
+
+
+# One home for configuration-selected strategies, like the node-handler registry.
 EXECUTOR_REGISTRY: dict[str, type] = {
     DagExecutor.name: DagExecutor,
+    CyclicExecutor.name: CyclicExecutor,
 }
 
 

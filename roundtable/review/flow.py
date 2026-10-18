@@ -247,9 +247,7 @@ def run_review(
         ),
     ).run(cfg, source_payloads or {})
 
-    session_usage = merge_usage(
-        o.usage for o in scheduler.results.values() if getattr(o, "usage", None) is not None
-    )
+    session_usage = merge_usage(activation.outcome.usage for activation in scheduler.activations)
 
     # The output CONTRACT is the graph's terminal ``Verdict`` sink node (kind: code /
     # build_verdict): the verdict + finding counts are computed *during* the run and
@@ -259,6 +257,13 @@ def run_review(
     # is never recomputed here, because recomputing means reading one config's agent
     # shape from shared orchestration.
     verdict, counts = _read_domain_result(scheduler.results, sid, cfg)
+    if not scheduler.complete:
+        reason = (
+            "Global activation budget exhausted"
+            if scheduler.budget_hit
+            else "Loop feedback unavailable"
+        )
+        verdict = _unknown_verdict(reason, sid)
 
     # Render the human verdict.md through the config's own report renderer — the
     # only code that knows what THIS graph's Judge emits. Independent of the sink:
@@ -300,7 +305,7 @@ def run_review(
     overlay[REVIEW_COMPLETE_KEY] = (
         verdict.verdict != UNKNOWN
         and counts is not None
-        and scheduler.terminated_within_budget
+        and scheduler.complete
         and bool(scheduler.results)
         and all(outcome.valid for outcome in scheduler.results.values())
     )
@@ -331,6 +336,7 @@ def run_review(
         base,
         session_id=sid,
         agent_outcomes=scheduler.results,
+        run_result=scheduler,
         overlay=overlay,
         started_at=started_at,
         report_md=report_md,

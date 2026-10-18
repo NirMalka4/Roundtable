@@ -69,20 +69,22 @@ class Edge:
     valid on a required edge (doctor enforces) — a false ``when`` is a branch/skip
     decision, not an absent optional input.
 
-    ``backward`` reserves the future *revise* grammar: a ``backward: true`` edge names a
-    dependency in the REVERSE direction (a downstream node asking an upstream node
-    to re-run with feedback), optionally under ``budget`` re-activations. It is
-    parsed and doctor-validated but **inert under the DAG executor** — excluded from
-    forward dependency, depth, cycle-detection and scheduling (see
-    :attr:`GraphEntry.forward_edges`), so a config may declare a revise loop today
-    without the DAG rejecting it as a cycle. Executing it awaits an iterative
-    executor; the grammar exists now so config #N needs no engine change."""
+    ``backward`` marks previous-pass feedback from this same ``source`` producer.
+    Under ``cyclic``, ``max_iterations`` bounds total region passes, including the
+    first. ``when`` decides whether to repeat after a completed pass, not whether
+    to enter the initial pass. Region membership is derived from topology.
+
+    Feedback remains inert under the default DAG executor. Legacy ``budget``
+    means additional activations and stays DAG-inert; cyclic rejects it with
+    migration guidance instead of changing that meaning.
+    """
 
     source: str
     required: bool = True
     when: Predicate | None = None
     backward: bool = False
     budget: int | None = None
+    max_iterations: int | None = None
 
 
 @dataclass(frozen=True)
@@ -709,6 +711,15 @@ def validate_graph_config(
                 )
             if edge.budget is not None and edge.budget < 1:
                 errors.append(f'{entry.key}: backward edge "{edge.source}" budget must be >= 1')
+            if edge.max_iterations is not None:
+                if not edge.backward:
+                    errors.append(f"{entry.key}: max_iterations requires backward: true")
+                if type(edge.max_iterations) is not int or edge.max_iterations < 1:
+                    errors.append(f"{entry.key}: max_iterations must be a positive integer")
+                if cfg.executor != "cyclic":
+                    errors.append(f"{entry.key}: max_iterations requires executor: cyclic")
+            if cfg.executor == "cyclic" and edge.budget is not None:
+                errors.append(f"{entry.key}: cyclic edges reject legacy budget; use max_iterations")
         errors.extend(validate_node_entry(entry, known_enrichers))
 
         if entry.fan_out is not None and entry.kind != "map":

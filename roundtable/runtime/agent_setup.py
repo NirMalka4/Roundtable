@@ -589,7 +589,11 @@ def validate_agents(
     from roundtable.engine import _runnable_graph_entries
 
     if cfg.sink_cardinality == "one":
-        runnable_sinks = get_executor(cfg.executor).sinks(_runnable_graph_entries(cfg))
+        try:
+            runnable_sinks = get_executor(cfg.executor).sinks(_runnable_graph_entries(cfg))
+        except ValueError as error:
+            errors.append(f"output-contract: {error}")
+            runnable_sinks = []
         if len(runnable_sinks) != 1:
             errors.append(
                 "output-contract: expected exactly one runnable graph sink (the "

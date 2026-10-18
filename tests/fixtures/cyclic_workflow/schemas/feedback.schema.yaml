@@ -1,0 +1,8 @@
+type: object
+additionalProperties: false
+required: [pass, needs_revision]
+properties:
+  pass: {type: integer, minimum: 1}
+  needs_revision: {type: boolean}
+examples:
+  - {pass: 1, needs_revision: true}

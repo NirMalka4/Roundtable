@@ -55,6 +55,7 @@ from ..result_access import to_response_map
 from .trace_keys import TraceKey as K
 
 if TYPE_CHECKING:
+    from roundtable.engine import RunResult
     from roundtable.graph import Configuration
 
 
@@ -206,6 +207,8 @@ def _attempt_to_dict(ad: Any) -> dict[str, Any]:
         d[K.BACKEND_OUTCOME] = str(backend_outcome)
     if submissions:
         d[K.SUBMISSIONS] = [dict(item) for item in submissions if isinstance(item, Mapping)]
+    if isinstance(ad, Mapping) and "step_index" in ad:
+        d.update(stepIndex=ad["step_index"], passIndex=ad["pass_index"], itemIndex=ad["item_index"])
     return d
 
 
@@ -397,6 +400,7 @@ def persist_session(
     configuration: Configuration | None = None,
     source_payloads: Mapping[str, str] | None = None,
     replay_context: Mapping[str, Any] | None = None,
+    run_result: RunResult | None = None,
 ) -> PersistResult:
     """Persist ``trace.json`` + a human report (+ optional log) atomically.
 
@@ -440,6 +444,33 @@ def persist_session(
         finished_at=finished_at,
         mcp_prewarm=mcp_prewarm,
     )
+    accounting = agent_outcomes
+    if run_result is not None:
+        from .execution_history import accounting_outcomes, execution_metadata
+
+        accounting = accounting_outcomes(run_result)
+        trace["execution"] = execution_metadata(run_result)
+        from .usage_summary import _attempt_row
+
+        trace["activations"] = [
+            {
+                "nodeKey": activation.node_key,
+                "stepIndex": activation.step_index,
+                "passIndex": activation.pass_index,
+                "itemIndex": activation.item_index,
+                "outcome": {
+                    **_agent_entry(activation.node_key, activation.outcome),
+                    K.ATTEMPTS_DETAIL: [
+                        {**_attempt_to_dict(detail), **_attempt_row(detail)}
+                        for detail in activation.outcome.attempts_detail
+                    ],
+                },
+            }
+            for activation in run_result.activations
+        ]
+        total_usage = merge_usage(_agent_usage(outcome) for outcome in accounting.values())
+        if not total_usage.is_empty:
+            trace[K.USAGE] = total_usage.to_dict()
     trace_path = session_dir / "trace.json"
     write_atomic(trace_path, json.dumps(trace, indent=2, ensure_ascii=False))
 
@@ -477,7 +508,7 @@ def persist_session(
     usage_summary = build_usage_summary(
         session_id=session_id,
         outcome_label=outcome_label,
-        agent_outcomes=agent_outcomes,
+        agent_outcomes=accounting,
         started_at=started_at,
         finished_at=finished_at,
         mcp_prewarm=mcp_prewarm,
@@ -524,7 +555,16 @@ def persist_session(
     rendered = report_md if report_md is not None else ""
     # Append the cost footer. Only touch the body when something was measured, so
     # a no-usage run keeps the report byte-stable.
-    session_usage = merge_usage(_agent_usage(agent_outcomes[k]) for k in agent_outcomes)
+    session_usage = merge_usage(_agent_usage(outcome) for outcome in accounting.values())
+    if run_result is not None and run_result.loop_exits:
+        rendered += (
+            "\n\n## Loop execution\n\n"
+            + "\n".join(
+                f"- `{loop.entry}`: {loop.passes} pass(es), `{loop.reason}`"
+                for loop in run_result.loop_exits
+            )
+            + "\n"
+        )
     footer = render_cost_footer(session_usage)
     if footer:
         rendered = rendered.rstrip("\n") + "\n" + footer

@@ -97,7 +97,7 @@ sequenceDiagram
     CLI->>Context: Build frozen prompt context and tool bindings
     CLI->>Review: Start review transaction
     Review->>Engine: run(Configuration, source payloads)
-    loop Ready DAG nodes
+    loop Ready nodes (DAG or bounded cyclic passes)
         Engine->>Backend: Execute LLM node
         Backend-->>Validate: Response or structured submission
         Validate-->>Engine: Accept or bounded retry feedback
@@ -193,7 +193,7 @@ global baseline selector or aggregate full-PR verdict.
 | Boundary + adapters | `roundtable.backend` | Neutral backend registry, capabilities, execution policy, normalized outcomes, retention, and usage, alongside the shipped Copilot SDK and deterministic mock implementations. |
 | Generic core | `roundtable.consolidation` | Pure, lossless, order-independent fan-in records and rendering. |
 | Review infrastructure | `roundtable.context` | Review prompt context, session headers, deterministic enrichments, and registered enricher and extractor seams. |
-| Generic core | `roundtable.engine` | DAG scheduling, node-kind dispatch, attempts, executor selection, and run results. |
+| Generic core | `roundtable.engine` | Default DAG and opt-in cyclic scheduling, node-kind dispatch, attempts, executor selection, and run results. |
 | Generic core | `roundtable.graph` | `Configuration`, graph loading, schema validation, predicates, fingerprints, plugin loading, and graph policies. |
 | Generic core | `roundtable.grounding` | Opt-in schema-directed replacement of narrated excerpts with source facts. |
 | Generic core | `roundtable.persistence` | Atomic session artifacts, graph snapshots, prompt dumps, tool redaction, traces, and usage summaries. |
@@ -219,6 +219,31 @@ global baseline selector or aggregate full-PR verdict.
 | Infrastructure | `roundtable.runtime` | Agent identity, branding, system-prompt loading, MCP needs, and runtime agent setup. |
 | Infrastructure | `roundtable.settings` | User/workspace settings, precedence, legacy environment aliases, and ADO auth selection. |
 | Plugin assets | `plugins/roundtable` | Authored Agent Plugins 1.0 manifest and the single-source skill bodies for `roundtable-review` and `roundtable-evaluation-pr`. |
+
+## Executor and finalization boundary
+
+`Engine.run(Configuration, inputs)` validates the selected executor's topology
+before acquiring backend resources. The default DAG executor preserves
+asynchronous readiness. The opt-in cyclic executor derives disjoint bounded
+regions from marked feedback edges, runs deterministic ready waves through one
+worker pool, freezes external inputs, and publishes region outputs only at
+finalization. The same topology analysis backs offline validation and cyclic
+sink discovery; sinks are defined over forward dependencies.
+
+Effective invocation entries deliver only explicit previous-pass feedback on
+later passes to generic/review input builders, validation, and deterministic
+handlers without mutating the authored configuration. A new pass clears all
+local outputs and skips. Iteration limits are normal exits; unavailable feedback
+and global activation cutoffs explicitly make a run incomplete.
+
+`RunResult.results` stays a final per-node projection with explicit finalization
+and skipped state. The ordered activation log separately carries pass/map-item
+identity and all actual costs, attempts, and tools. Application and review persist
+retained history and exit facts; accounting is over that history, not synthetic
+accumulated final outcomes. Legacy artifacts remain readable. Both executors
+reserve complete map footprints (items plus aggregate) against `max_steps`.
+See [bounded cyclic authoring](cyclic-workflows.md) and
+[ADR 0005](decisions/0005-bounded-cyclic-executor.md).
 
 ## Root boundaries and guards
 

@@ -9,7 +9,7 @@ wave- or DAG-specific.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from roundtable.backend import Backend
 from roundtable.graph import Configuration, GraphEntry
@@ -20,6 +20,7 @@ __all__ = [
     "Activation",
     "ActivationLog",
     "Backend",
+    "LoopExit",
     "RunResult",
     "SchedulerResult",
     "_runnable_graph_entries",
@@ -36,22 +37,28 @@ class Activation:
     the wrapped ``outcome`` — this adds only the node's identity + step, so there is
     one source of truth per fact (no field is copied out of the outcome).
 
-    **Iteration substrate (contract, not yet exercised).** ``step_index`` is the
-    counter a macro *revise* loop budgets against: when a downstream node emits
-    :class:`~roundtable.feedback.Feedback` back along a reserved
-    ``backward: true`` edge (see :attr:`graph.Edge.budget`), a future
-    iterative executor re-activates the target node — appending another
-    ``Activation`` for the same ``node_key`` — and stops once its re-activation count
-    reaches that edge's ``budget``. The DAG executor produces one activation/node, so
-    this log is already the right shape; only the executor that grows it is deferred.
+    ``step_index`` increases per node across all invocations and map items.
+    ``pass_index`` is the one-based loop pass, distinct from the zero-based map
+    ``item_index`` (the aggregate has no item index). Loop bounds count passes,
+    while the run-wide budget counts every activation, including map aggregates.
     """
 
     node_key: str
     step_index: int
     outcome: AgentRunOutcome
+    pass_index: int | None = None
+    item_index: int | None = None
 
 
 ActivationLog = list[Activation]
+
+
+@dataclass(frozen=True)
+class LoopExit:
+    entry: str
+    members: tuple[str, ...]
+    passes: int
+    reason: str
 
 
 @dataclass
@@ -71,6 +78,17 @@ class RunResult:
     # stopped work.
     max_steps: int | None = None
     budget_hit: bool = False
+    # None preserves the historical last-activation projection (DAG). Cyclic
+    # exposes only finalized current-pass outputs, never skipped/unfinished ones.
+    finalized_keys: frozenset[str] | None = None
+    skipped_keys: frozenset[str] = frozenset()
+    loop_exits: list[LoopExit] = field(default_factory=list)
+
+    @property
+    def complete(self) -> bool:
+        return not self.budget_hit and all(
+            exit.reason != "feedback_unavailable" for exit in self.loop_exits
+        )
 
     @property
     def steps(self) -> int:
@@ -82,8 +100,8 @@ class RunResult:
         """The run finished all its work without the step budget cutting it short.
 
         ``True`` when unbounded or when the executor never hit the cap; ``False``
-        only when the budget truncated the run (``budget_hit``). A validated DAG is
-        always ``True`` (one activation per node); this generalizes to bounded loops.
+        only when the budget truncated the run (``budget_hit``). A map's items and
+        aggregate count separately, even in a DAG.
         """
         return not self.budget_hit
 
@@ -97,7 +115,8 @@ class RunResult:
         """
         out: dict[str, AgentRunOutcome] = {}
         for a in self.activations:
-            out[a.node_key] = a.outcome
+            if self.finalized_keys is None or a.node_key in self.finalized_keys:
+                out[a.node_key] = a.outcome
         return out
 
 
@@ -109,9 +128,8 @@ def _runnable_graph_entries(config: Configuration) -> list[GraphEntry]:
 
     Excludes ``non_graph_infra`` agents (they run observe-only outside the graph).
     ``kind`` — not ``is_llm`` — is the gate: a ``code`` node is scheduled and
-    executed like any producer, but by a pure fn rather than Copilot. ``config``
-    defaults to the ambient configuration; pass an explicit one to compute the
-    runnable set of a specific (e.g. draft) configuration.
+    executed like any producer, but by a pure fn rather than Copilot. The
+    configuration is always explicit.
     """
     from .nodes import NODE_HANDLERS
 

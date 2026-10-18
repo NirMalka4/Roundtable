@@ -279,7 +279,7 @@ def run_map_node(
         )
         return entry.key, outcome, {"fan_out_activations": []}
 
-    items = _resolve_fan_out_list(src.response, fo.field_path)
+    items = map_items(entry, snapshot)
     if items is None:
         outcome = AgentRunOutcome(
             agent=entry.key,
@@ -304,6 +304,19 @@ def run_map_node(
         agent=entry.key, response=aggregated, valid=True, gate=None, attempts=1
     )
     return entry.key, outcome, {"fan_out_activations": subs}
+
+
+def map_items(entry: GraphEntry, snapshot: Mapping[str, AgentRunOutcome]) -> list[Any] | None:
+    fo = entry.fan_out
+    source = snapshot.get(fo.producer) if fo else None
+    if fo is None or source is None or not source.valid:
+        return None
+    return _resolve_fan_out_list(source.response, fo.field_path)
+
+
+def activation_footprint(entry: GraphEntry, snapshot: Mapping[str, AgentRunOutcome]) -> int:
+    items = map_items(entry, snapshot) if entry.kind == "map" else None
+    return 1 + (len(items) if items is not None else 0)
 
 
 def run_source_node(
