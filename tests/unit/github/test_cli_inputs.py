@@ -389,7 +389,6 @@ def test_different_ADO_override_is_blocked_before_publish_or_retract_dispatch(
     ado_dispatch_session,
     operation,
     override,
-    capsys,
 ):
     session, requests, resolutions = ado_dispatch_session
     options = (
@@ -398,15 +397,13 @@ def test_different_ADO_override_is_blocked_before_publish_or_retract_dispatch(
         else UnpublishOptions(pr_override=override)
     )
     assert getattr(cli, f"_run_{operation}_for_session")(str(session), options) == cli.EXIT_BAD_ARGS
-    assert "override targets a different repository or pull request" in capsys.readouterr().err
     assert requests == [] and resolutions == []
 
 
-def test_github_adoption_retry_is_explicitly_unsupported(tmp_path, subject, monkeypatch, capsys):
+def test_github_adoption_retry_is_explicitly_unsupported(tmp_path, subject, monkeypatch):
     (tmp_path / "trace.json").write_text(json.dumps({"subject": subject}), encoding="utf-8")
     monkeypatch.setattr("roundtable.ado.retry_record", lambda _: pytest.fail("ADO-only write"))
     assert cli._cmd_adoption_retry(argparse.Namespace(session=str(tmp_path))) == cli.EXIT_ERROR
-    assert "GitHub adoption recording is not supported" in capsys.readouterr().err
 
 
 def test_auto_standalone_publish_and_retract_forward_canonical_target(

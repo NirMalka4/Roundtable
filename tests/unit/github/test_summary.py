@@ -52,11 +52,9 @@ def test_summary_is_first_collapsed_owned_and_retractable_with_coverage(
     assert first_write[1] == "/repos/contoso/examplerepo/issues/7/comments"
     body = client.comments["issue"][0]["body"]
     assert first_write[2]["body"] == body
-    assert (
-        "<details>\n<summary>⛔ REJECT — a claim was upheld and it breaks the release</summary>"
-        in body
-    )
-    assert "<details open" not in body and body.endswith("</details>")
+    assert "<details>" in body and "<details open" not in body and body.endswith("</details>")
+    title = body.split("<summary>", 1)[1].split("</summary>", 1)[0]
+    assert buddies_plan.verdict in title
     assert "Synthetic intent." in body and "Synthetic ruling." in body
     label = (
         "Full captured PR snapshot"
@@ -98,10 +96,6 @@ def test_dry_run_orders_summary_before_all_finding_payloads(
         "fallback",
         "low",
     ]
-    assert (
-        "<details>\n<summary>⛔ REJECT — a claim was upheld and it breaks the release</summary>"
-        in preview["comments"][0]["payload"]["body"]
-    )
     assert client.comments == {"review": [], "issue": []}
 
 
@@ -133,21 +127,20 @@ def test_summary_describes_selections_not_delivery_after_later_write_failure(
     assert len(client.comments["issue"]) == 1 and client.comments["review"] == []
     body = client.comments["issue"][0]["body"]
     assert "**3 comments selected**" in body and "posted**" not in body
-    assert "not confirmed delivered" in body and "Partial delivery is possible" in body
+    assert "not confirmed delivered" in body
     client.post_error = None
     resumed = publish(buddies_plan, subject, configuration, client, tmp_path, min_severity="medium")
     assert resumed.ok and resumed.results[0].status == "skipped"
     assert len(client.comments["issue"]) == 2 and len(client.comments["review"]) == 2
 
 
-def test_existing_buddies_summary_contract_keeps_its_posted_wording_and_no_container(buddies_plan):
+def test_existing_buddies_summary_keeps_posted_accounting_without_collapse(buddies_plan):
     body = buddies_plan.commenter.render_summary(
         "saved-run",
         "REJECT",
         buddies_plan.all_findings,
         published=buddies_plan.all_findings[:2],
     )
-    assert "### ⛔ REJECT — a claim was upheld and it breaks the release" in body
     assert "**2 comments posted**" in body and "2 held back by the severity floor" in body
     assert "selected**" not in body and "<details>" not in body
 

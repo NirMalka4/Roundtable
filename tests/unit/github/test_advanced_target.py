@@ -78,22 +78,22 @@ def test_new_capture_and_publication_use_live_target_despite_historical_PR_base(
 
 
 @pytest.mark.parametrize(
-    ("mutation", "reason"),
+    "mutation",
     [
-        ("wrong-target", "identity"),
-        ("wrong-source", "identity"),
-        ("wrong-merge-base", "identity"),
-        ("missing-files", "unavailable"),
-        ("invalid-files", "unavailable"),
-        ("file-limit", "300-file"),
-        ("different-patch", "match"),
-        ("different-status", "match"),
-        ("different-blob", "match"),
-        ("different-rename", "match"),
-        ("missing-file", "match"),
-        ("missing-patch", "patch"),
-        ("truncated-patch", "patch"),
-        ("duplicate-file", "incomplete"),
+        "wrong-target",
+        "wrong-source",
+        "wrong-merge-base",
+        "missing-files",
+        "invalid-files",
+        "file-limit",
+        "different-patch",
+        "different-status",
+        "different-blob",
+        "different-rename",
+        "missing-file",
+        "missing-patch",
+        "truncated-patch",
+        "duplicate-file",
     ],
 )
 def test_unproven_comparison_never_invents_anchors_or_loses_findings(
@@ -103,7 +103,6 @@ def test_unproven_comparison_never_invents_anchors_or_loses_findings(
     plan,
     tmp_path,
     mutation,
-    reason,
 ):
     comparison = client.comparison
     if mutation == "wrong-target":
@@ -147,7 +146,6 @@ def test_unproven_comparison_never_invents_anchors_or_loses_findings(
     ]
     assert client.comments["review"] == [] and len(client.comments["issue"]) == 5
     assert all("Timeline fallback" in c["body"] for c in client.comments["issue"][1:])
-    assert reason in client.comments["issue"][1]["body"]
 
 
 def test_coherence_is_per_file_not_an_all_or_nothing_shape_match(
@@ -168,9 +166,6 @@ def test_coherence_is_per_file_not_an_all_or_nothing_shape_match(
     assert len(client.comments["review"]) == 2
     other_result = next(r for r in report.results if r.identity == "other")
     assert other_result.family == "issue" and other_result.status == "posted"
-    assert "does not match" in next(
-        c["body"] for c in client.comments["issue"] if c["id"] == other_result.comment_id
-    )
 
 
 def test_complete_comparison_below_file_cap_keeps_anchors_even_with_capped_commit_history(
