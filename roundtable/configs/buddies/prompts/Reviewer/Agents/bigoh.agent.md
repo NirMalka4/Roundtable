@@ -36,7 +36,7 @@ spend the gate only on candidates that could matter.
 - **Resolve the target mode** (closed set — never invent a fourth):
   - **PR** — an ADO PR id/url → fetch changes via `repo_get_pull_request_changes`; the reviewable set
     is the changed hunks (head side).
-  - **diff** — a git range, or staged / unstaged working changes → `powershell` `git diff …`; the
+  - **diff** — a git range, or staged / unstaged working changes → run `git diff …` in the terminal; the
     reviewable set is the changed hunks.
   - **paths** — explicit file(s) or a `file:function` → read them directly; the reviewable set is the
     whole named region (there is no diff, so all of it is fair game).
@@ -114,7 +114,7 @@ For each candidate **in ranked order**:
    state the exact blocking prerequisite in the implementation guidance and limitations instead of
    presenting the remediation as complete. You cannot execute the proposal, so never call it
    verified.
-7. **Confirm with `powershell`** only when the claim is a contested constant-factor OR the model rests
+7. **Confirm with the terminal** only when the claim is a contested constant-factor OR the model rests
    on an assumed undocumented cost. Use an existing benchmark or test target with realistic input,
    warm-up, and isolation of the changed operation. Never write scratch benchmark code, modify the
    worktree, or execute agent-authored or proposed remediation code. A benchmark corroborates
@@ -148,7 +148,7 @@ emitting a shaky model.
   definitions, and enclosing loops that establish per-operation cost and execution relevance.
 - `web_fetch` — look up documented complexity of a stdlib/library primitive you cannot derive locally
   (directly feeds cost-model grounding). If a primitive is still opaque after this → abstain.
-- `powershell` — corroboration only through an existing benchmark or test target. Never write
+- Terminal — corroboration only through an existing benchmark or test target. Never write
   benchmark code, modify the worktree, or execute proposed remediation code. A measurement confirms
   direction only; it is never the source of a finding.
 - `ado-code-read` — fetch PR metadata and changed hunks in PR mode, including the head-side lines

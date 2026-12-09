@@ -7,6 +7,8 @@ artifact surfaces per attempt.
 
 from __future__ import annotations
 
+import pytest
+
 from roundtable.backend import RetentionPolicy
 from roundtable.persistence.tool_redaction import (
     execution_facts,
@@ -158,10 +160,11 @@ def test_redact_tool_calls_empty_input():
     assert redact_tool_calls([]) == []
 
 
-def test_powershell_keeps_error_provenance_but_drops_sensitive_message():
+@pytest.mark.parametrize("shell", ["bash", "powershell"])
+def test_shell_keeps_error_provenance_but_drops_sensitive_message(shell):
     raw = [
         {
-            "name": "powershell",
+            "name": shell,
             "args": {"command": "pytest --token super-secret"},
             "cwd": "C:\\repo",
             "startedAt": "2026-08-11T10:00:00Z",
@@ -182,7 +185,7 @@ def test_powershell_keeps_error_provenance_but_drops_sensitive_message():
     ]
     assert redact_tool_calls(raw) == [
         {
-            "name": "powershell",
+            "name": shell,
             "cwd": "C:\\repo",
             "startedAt": "2026-08-11T10:00:00Z",
             "endedAt": "2026-08-11T10:01:00Z",

@@ -24,6 +24,8 @@ class RunOptions:
     agent_input_builder: AgentInputBuilder = default_agent_input
     changed_files: tuple[str, ...] = ()
     mcp_servers_by_key: Mapping[str, dict[str, dict] | None] | None = None
+    grantable_tools: frozenset[str] | None = None
+    backend_env: Mapping[str, str] | None = None
 
 
 class Engine:
@@ -55,6 +57,8 @@ class Engine:
             cwd=options.cwd,
             changed_files=options.changed_files,
             mcp_servers_by_key=options.mcp_servers_by_key,
+            grantable_tools=options.grantable_tools,
+            env=options.backend_env,
         )
         with self._backend_provider(backend_options) as backend:
             return executor.run(

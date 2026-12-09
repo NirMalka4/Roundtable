@@ -61,7 +61,7 @@ implement the proposal. If such a decision remains unresolved, state the exact b
 in the implementation guidance and limitations instead of presenting the remediation as complete.
 Never claim an unrun draft passed or describe it as verified.
 
-**Using `powershell` (measure, don't guess):** when a coverage or flakiness claim is checkable, run it — the relevant tests and/or a coverage report scoped to the target — and cite the measured result. Prefer the smallest command that covers the behavior. If you cannot run it (no runner, missing deps, unclear command), say so and downgrade the affected findings toward Low. Verify by the tool's actual output, not your narrated expectation.
+**Using the terminal (measure, don't guess):** when a coverage or flakiness claim is checkable, run it — the relevant tests and/or a coverage report scoped to the target — and cite the measured result. Prefer the smallest command that covers the behavior. If you cannot run it (no runner, missing deps, unclear command), say so and downgrade the affected findings toward Low. Verify by the tool's actual output, not your narrated expectation.
 
 **Hard execution boundary:** run only the smallest targeted selector that exercises
 the reviewed requirement (an exact test case, test class, or single test file).
@@ -75,7 +75,7 @@ enough time to interpret the result and return the report.
 
 ## Tools & when to use each
 - `view`, `rg`, `glob` — read the target, the production code under review, and its tests; locate tests that exercise a reviewed path and existing test conventions to reuse.
-- `powershell` — resolve the target (`git diff`, base..head, listing named files) and run the
+- Terminal — resolve the target (`git diff`, base..head, listing named files) and run the
   **existing** targeted tests or coverage to turn coverage and flakiness claims from guesses into
   measured outcomes. **Scope limit:** only run tests and tooling that already exist in the repo.
   Never write a suggested snippet to disk or execute agent-authored test code. Treat any unrun

@@ -16,8 +16,8 @@ import contextlib
 import hashlib
 import json
 import os
+import platform
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -62,6 +62,7 @@ class RuntimeCapabilities:
     tool_source: Literal["cache", "probe"]
     reasoning_effort_supported_models: frozenset[str] = frozenset()
     reasoning_efforts_by_model: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    cli_path: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         efforts = {
@@ -123,20 +124,13 @@ def inventory_cli_version() -> str:
 
 
 def copilot_cli_version() -> str:
-    """The active Copilot CLI version, or ``unknown`` when it cannot be detected."""
+    """Version of the selected Copilot executable, or ``unknown`` if unavailable."""
+    from roundtable.backend import resolve_copilot_runtime
+
     try:
-        result = subprocess.run(
-            ["copilot", "--version"],
-            capture_output=True,
-            encoding="utf-8",
-            timeout=30,
-            check=False,
-        )
-        lines = (result.stdout or result.stderr or "").splitlines()
-    except (OSError, subprocess.SubprocessError):
+        return resolve_copilot_runtime().version
+    except (ImportError, RuntimeError):
         return "unknown"
-    match = re.search(r"\d+\.\d+\.\S*\d", lines[0] if lines else "")
-    return match.group(0) if match else "unknown"
 
 
 def write_inventory(
@@ -170,10 +164,20 @@ def write_inventory(
     return _INVENTORY_PATH
 
 
-def _cache_path(cli_version: str, sdk_protocol_version: str) -> Path:
+def _cache_path(
+    cli_version: str, sdk_protocol_version: str, cli_path: str, sdk_package_version: str
+) -> Path:
     from roundtable.bundle import home_root
 
-    key = hashlib.sha256(f"{cli_version}\0{sdk_protocol_version}".encode()).hexdigest()[:24]
+    identity = (
+        sys.platform,
+        platform.machine(),
+        cli_path,
+        cli_version,
+        sdk_package_version,
+        sdk_protocol_version,
+    )
+    key = hashlib.sha256("\0".join(identity).encode()).hexdigest()[:24]
     return home_root() / "capabilities" / "tools" / f"v{_CACHE_SCHEMA_VERSION}-{key}.json"
 
 
@@ -347,15 +351,17 @@ async def _probe_session_tool_names(
     if tools is not None:
         agent["tools"] = tools
     session = await client.create_session(
-        agent="roundtable-tool-probe",
+        agents={
+            "selected": "roundtable-tool-probe",
+            "definitions": [agent],
+            "local_discovery_only": True,
+        },
         model=model,
-        custom_agents=[agent],
         enable_config_discovery=False,
-        skip_custom_instructions=True,
-        enable_skills=False,
-        custom_agents_local_only=True,
-        enable_session_store=False,
-        on_permission_request=lambda _request: {"kind": "allow"},
+        instructions={"skip_custom_instructions": True},
+        skills={"enabled": False},
+        state={"enable_cross_session_store": False},
+        permissions={"on_request": lambda _request: {"kind": "allow"}},
     )
     try:
         await session.send_and_wait("Reply with exactly: ok", timeout=180)
@@ -392,12 +398,13 @@ async def _resolve_tool_capabilities(
     client: Any,
     *,
     cli_version: str,
+    cli_path: str,
     sdk_package_version: str,
     sdk_protocol_version: str,
     model_ids: frozenset[str],
     force_probe: bool,
 ) -> _ToolCapabilities:
-    cache_path = _cache_path(cli_version, sdk_protocol_version)
+    cache_path = _cache_path(cli_version, sdk_protocol_version, cli_path, sdk_package_version)
     with _cache_lock(cache_path.with_suffix(".lock")):
         if not force_probe:
             cached = _read_tool_cache(
@@ -419,12 +426,32 @@ async def _resolve_tool_capabilities(
         return probed
 
 
-async def _resolve_runtime_capabilities(force_tool_probe: bool) -> RuntimeCapabilities:
-    from roundtable.backend import require_sdk, resolve_auth, sdk_versions
+async def _resolve_runtime_capabilities(
+    force_tool_probe: bool, env: Mapping[str, str] | None, allow_logged_in_user: bool
+) -> RuntimeCapabilities:
+    from roundtable.backend import (
+        BackendOutcome,
+        classify_error,
+        require_sdk,
+        resolve_auth,
+        resolve_copilot_runtime,
+    )
 
-    client = require_sdk().CopilotClient(**resolve_auth().client_kwargs())
-    await client.start()
+    runtime = resolve_copilot_runtime(env)
+    sdk = require_sdk()
+    client = sdk.CopilotClient(
+        mode="coding-agent",
+        runtime=runtime.connection(sdk, env=dict(env) if env is not None else None),
+        **resolve_auth(env=env, allow_logged_in_user=allow_logged_in_user).client_kwargs(),
+    )
     try:
+        try:
+            await client.start()
+        except Exception as exc:
+            outcome, message = classify_error(exc)
+            if outcome is BackendOutcome.PROTOCOL_MISMATCH:
+                raise RuntimeError(f"{message} {runtime.mismatch_hint()}") from exc
+            raise
         models = await client.list_models()
         model_ids = frozenset(model.id for model in models)
         reasoning_effort_supported_models = frozenset(
@@ -447,19 +474,12 @@ async def _resolve_runtime_capabilities(force_tool_probe: bool) -> RuntimeCapabi
             for model in models
             if getattr(model, "supported_reasoning_efforts", None) is not None
         }
-        cli_version = copilot_cli_version()
-        versions = sdk_versions()
-        if cli_version == "unknown":
-            raise RuntimeError("could not detect the active Copilot CLI version")
-        if versions.package == "unknown" or versions.protocol == "unknown":
-            raise RuntimeError(
-                "could not detect the installed Copilot SDK package/protocol version"
-            )
         tools = await _resolve_tool_capabilities(
             client,
-            cli_version=cli_version,
-            sdk_package_version=versions.package,
-            sdk_protocol_version=versions.protocol,
+            cli_version=runtime.version,
+            cli_path=runtime.path,
+            sdk_package_version=runtime.sdk.package,
+            sdk_protocol_version=runtime.sdk.protocol,
             model_ids=model_ids,
             force_probe=force_tool_probe,
         )
@@ -467,10 +487,11 @@ async def _resolve_runtime_capabilities(force_tool_probe: bool) -> RuntimeCapabi
             model_ids=model_ids,
             builtin_tool_ids=tools.builtin,
             always_on_tool_ids=tools.always_on,
-            cli_version=cli_version,
-            sdk_package_version=versions.package,
-            sdk_protocol_version=versions.protocol,
+            cli_version=runtime.version,
+            sdk_package_version=runtime.sdk.package,
+            sdk_protocol_version=runtime.sdk.protocol,
             tool_source=tools.source,
+            cli_path=runtime.path,
             reasoning_effort_supported_models=reasoning_effort_supported_models,
             reasoning_efforts_by_model=reasoning_efforts_by_model,
         )
@@ -478,6 +499,11 @@ async def _resolve_runtime_capabilities(force_tool_probe: bool) -> RuntimeCapabi
         await client.stop()
 
 
-def resolve_runtime_capabilities(*, force_tool_probe: bool = False) -> RuntimeCapabilities:
+def resolve_runtime_capabilities(
+    *,
+    force_tool_probe: bool = False,
+    env: Mapping[str, str] | None = None,
+    allow_logged_in_user: bool = True,
+) -> RuntimeCapabilities:
     """Resolve live models and version-matched built-in tools in one SDK lifecycle."""
-    return asyncio.run(_resolve_runtime_capabilities(force_tool_probe))
+    return asyncio.run(_resolve_runtime_capabilities(force_tool_probe, env, allow_logged_in_user))

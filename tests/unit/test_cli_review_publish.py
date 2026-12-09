@@ -21,6 +21,7 @@ import pytest
 
 from roundtable import cli
 from roundtable.ado.publish_flow import PublishOptions
+from roundtable.capabilities import RuntimeCapabilities, always_on_tool_names, builtin_tool_names
 from roundtable.decision.verdict import EXIT_ABORTED, EXIT_CLEAN, EXIT_ERROR, EXIT_FINDINGS
 
 
@@ -93,7 +94,15 @@ def _stub_review_to_publish(monkeypatch, tmp_path: Path, *, verdict_exit: int) -
     monkeypatch.setattr(
         cli,
         "_resolve_runtime_preflight_or_report",
-        lambda *_args: SimpleNamespace(),
+        lambda *_args: RuntimeCapabilities(
+            model_ids=frozenset(),
+            builtin_tool_ids=builtin_tool_names(),
+            always_on_tool_ids=always_on_tool_names(),
+            cli_version="1.0.110",
+            sdk_package_version="1.0.10rc1",
+            sdk_protocol_version="3",
+            tool_source="cache",
+        ),
     )
     monkeypatch.setattr(cli, "detect_repos", lambda _p: [repo])
     workspace = SimpleNamespace(

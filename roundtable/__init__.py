@@ -1,7 +1,7 @@
 """Roundtable: a config-driven multi-agent orchestration engine.
 
 Runs an agent graph (default bundle: the Buddies code-review roster) over your
-git changes via the `github-copilot-sdk` and reconciles the agents' outputs into
+git changes via `microsoft-copilot-sdk` and reconciles the agents' outputs into
 one verdict. Package layout spans
 config/context/runtime/orchestration/validation/ado/persistence.
 """

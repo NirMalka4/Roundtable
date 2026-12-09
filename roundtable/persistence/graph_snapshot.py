@@ -57,10 +57,15 @@ def _expand_mcp_grant(tools: tuple[str, ...] | None) -> tuple[str, ...]:
     return tuple(names)
 
 
-def build_graph_snapshot(configuration: Configuration | None = None) -> GraphSnapshot:
+def build_graph_snapshot(
+    configuration: Configuration | None = None,
+    *,
+    grantable_tools: frozenset[str] | None = None,
+) -> GraphSnapshot:
     """Capture the current agent graph as an engine-neutral snapshot."""
     from roundtable.graph import get_configuration, predicate_to_dict
     from roundtable.mcp import cli_tool_inventory
+    from roundtable.runtime import resolve_terminal_tools
 
     cfg = configuration or get_configuration()
     prompt_root = cfg.root / "prompts" / "Reviewer"
@@ -75,7 +80,10 @@ def build_graph_snapshot(configuration: Configuration | None = None) -> GraphSna
             delivery_label=entry.delivery_label,
             description=_describe(entry.prompt_path, prompt_root),
             display_name=entry.display_name,
-            declared_tools=tuple(entry.tools or ()),
+            declared_tools=(
+                *(entry.tools or ()),
+                *resolve_terminal_tools(entry, grantable_tools or ()),
+            ),
             declared_mcp_tools=_expand_mcp_grant(entry.tools),
             feedback_edges=tuple(
                 {

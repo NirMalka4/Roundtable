@@ -84,37 +84,42 @@ def _fanout_from_dict(rec: dict[str, Any]) -> FanOut:
 
 def _tool_policy_to_dict(policy: Any) -> dict[str, Any]:
     rec: dict[str, Any] = {}
-    if policy.powershell is not None:
-        rec["powershell"] = {
-            "invocation_cap_seconds": policy.powershell.invocation_cap_seconds,
-            "detached_allowed": policy.powershell.detached_allowed,
-        }
-    if policy.read_powershell is not None:
-        rec["read_powershell"] = {
-            "poll_cap_seconds": policy.read_powershell.poll_cap_seconds,
-        }
+    for name in policy.tool_names:
+        limits = getattr(policy, name)
+        rec[name] = (
+            {"poll_cap_seconds": limits.poll_cap_seconds}
+            if name.startswith("read_")
+            else {
+                "invocation_cap_seconds": limits.invocation_cap_seconds,
+                "detached_allowed": limits.detached_allowed,
+            }
+        )
     return rec
 
 
 def _tool_policy_from_dict(rec: dict[str, Any]) -> Any:
     from .model import PowershellToolPolicy, ReadPowershellToolPolicy, ToolPolicy
 
-    powershell = rec.get("powershell")
-    read_powershell = rec.get("read_powershell")
+    def invocation(name: str) -> PowershellToolPolicy | None:
+        limits = rec.get(name)
+        if limits is None:
+            return None
+        return PowershellToolPolicy(
+            invocation_cap_seconds=int(limits["invocation_cap_seconds"]),
+            detached_allowed=bool(limits["detached_allowed"]),
+        )
+
+    def poll(name: str) -> ReadPowershellToolPolicy | None:
+        limits = rec.get(name)
+        if limits is None:
+            return None
+        return ReadPowershellToolPolicy(poll_cap_seconds=int(limits["poll_cap_seconds"]))
+
     return ToolPolicy(
-        powershell=(
-            PowershellToolPolicy(
-                invocation_cap_seconds=int(powershell["invocation_cap_seconds"]),
-                detached_allowed=bool(powershell["detached_allowed"]),
-            )
-            if powershell is not None
-            else None
-        ),
-        read_powershell=(
-            ReadPowershellToolPolicy(poll_cap_seconds=int(read_powershell["poll_cap_seconds"]))
-            if read_powershell is not None
-            else None
-        ),
+        powershell=invocation("powershell"),
+        read_powershell=poll("read_powershell"),
+        bash=invocation("bash"),
+        read_bash=poll("read_bash"),
     )
 
 
@@ -410,6 +415,8 @@ def entry_to_dict(e: GraphEntry) -> dict[str, Any]:
         rec["reasoning_effort"] = e.reasoning_effort
     if e.tools is not None:
         rec["tools"] = list(e.tools)
+    if e.terminal_tools:
+        rec["terminal_tools"] = list(e.terminal_tools)
     if e.tool_policy is not None:
         rec["tool_policy"] = _tool_policy_to_dict(e.tool_policy)
     if e.mcp:
@@ -476,6 +483,7 @@ def record_to_entry(rec: dict[str, Any]) -> GraphEntry:
         model=rec.get("model"),
         reasoning_effort=rec.get("reasoning_effort"),
         tools=(tuple(rec["tools"]) if rec.get("tools") is not None else None),
+        terminal_tools=tuple(rec.get("terminal_tools", ())),
         tool_policy=(
             _tool_policy_from_dict(rec["tool_policy"])
             if rec.get("tool_policy") is not None

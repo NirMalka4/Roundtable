@@ -7,12 +7,17 @@ from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 
+from roundtable.graph import terminal_tool_family
+
 from .events import event_data, event_type
 
 _START = "tool.execution_start"
 _COMPLETE = "tool.execution_complete"
-_SHELL_TOOLS = frozenset({"powershell", "read_powershell", "stop_powershell", "list_powershell"})
-_BACKGROUND_WAIT_TOOLS = frozenset({"read_powershell", "list_powershell"})
+_SHELLS = ("bash", "powershell")
+_SHELL_TOOLS = frozenset(tool for shell in _SHELLS for tool in terminal_tool_family(shell))
+_BACKGROUND_WAIT_TOOLS = frozenset(
+    f"{verb}_{shell}" for shell in _SHELLS for verb in ("read", "list")
+)
 _SHELL_ID_RE = re.compile(r"<shellId:\s*([A-Za-z0-9_.-]+)\s+([^>]+)>")
 
 
@@ -163,13 +168,13 @@ def active_tool_snapshot(events: list[Any], default_cwd: str | None = None) -> l
         shell_id = record.get("shellId")
         args = record.get("args")
         referenced_id = _field(args, "shellId", "shell_id")
-        if name == "powershell" and record.get("state") == "background" and shell_id:
+        if name in _SHELLS and record.get("state") == "background" and shell_id:
             active_shells[str(shell_id)] = record
-        elif name == "stop_powershell" and referenced_id:
+        elif name in {"stop_bash", "stop_powershell"} and referenced_id:
             if record.get("ok") is True:
                 active_shells.pop(str(referenced_id), None)
         elif (
-            name == "read_powershell"
+            name in {"read_bash", "read_powershell"}
             and referenced_id
             and record.get("ok") is True
             and record.get("state") == "exited"

@@ -249,6 +249,10 @@ def test_install_plugin_registers_stable_marketplace(tmp_path: Path, monkeypatch
     assert result["version"] == "4.9.0"
     assert marketplace_root.is_dir()
     assert state["plugin"] is not None
+    skill_path = copilot_plugin.SKILL_FILES["roundtable-review"]
+    assert (marketplace_root / skill_path).read_text(encoding="utf-8") == (
+        Path(__file__).resolve().parents[3] / skill_path
+    ).read_text(encoding="utf-8")
 
 
 def test_install_plugin_rolls_back_marketplace_when_registration_fails(

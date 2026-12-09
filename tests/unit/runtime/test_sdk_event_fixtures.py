@@ -17,14 +17,12 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-import pytest
+import copilot
+from copilot import session_events as se
 
-copilot = pytest.importorskip("copilot")
-se = pytest.importorskip("copilot.generated.session_events")
-
-from roundtable.backend.sdk.events import event_type  # noqa: E402
-from roundtable.backend.sdk.result_map import map_result_fields  # noqa: E402
-from roundtable.backend.sdk.usage_map import extract_turn_usage  # noqa: E402
+from roundtable.backend.sdk.events import event_type
+from roundtable.backend.sdk.result_map import map_result_fields
+from roundtable.backend.sdk.usage_map import extract_turn_usage
 
 
 def _event(event_type_, data):

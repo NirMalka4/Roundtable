@@ -327,6 +327,8 @@ class ExecutionPolicy:
     shell_invocation_cap_s: float | None = None
     background_poll_cap_s: float | None = None
     detached_allowed: bool | None = None
+    shell_tool: str = "powershell"
+    poll_tool: str = "read_powershell"
 
     def to_dict(self) -> dict[str, float | bool]:
         values = (

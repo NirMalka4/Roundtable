@@ -36,6 +36,7 @@ class BackendOptions:
     mcp_servers_by_key: Mapping[str, dict[str, dict] | None] | None = None
     env: Mapping[str, str] | None = None
     allow_logged_in_user: bool = True
+    grantable_tools: frozenset[str] | None = None
 
 
 BackendProvider = Callable[[BackendOptions], AbstractContextManager[Backend]]

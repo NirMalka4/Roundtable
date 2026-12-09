@@ -1,4 +1,4 @@
-"""SDK backend for the LLM seam — a typed `github-copilot-sdk` runner that drives
+"""SDK backend for the LLM seam — a typed `microsoft-copilot-sdk` runner that drives
 every LLM agent run.
 
 Everything here lazy-imports the ``copilot`` package via

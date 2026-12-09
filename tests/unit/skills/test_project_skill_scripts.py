@@ -86,7 +86,10 @@ def test_inspect_bundle_reports_static_runtime_and_node_contract_evidence():
     assert node["model"] == "gpt-5.6-sol"
     assert node["reasoningEffort"] == "medium"
     assert node["timeoutSeconds"] == 720
+    assert node["terminalTools"] == ["bash", "powershell"]
     assert node["toolPolicy"] == {
+        "bash": {"detachedAllowed": False, "invocationCapSeconds": 120},
+        "readBash": {"pollCapSeconds": 30},
         "powershell": {
             "detachedAllowed": False,
             "invocationCapSeconds": 120,

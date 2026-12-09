@@ -18,13 +18,13 @@ def test_explicit_token_wins() -> None:
     cfg = resolve_auth(_SECRET, env={"GITHUB_TOKEN": "env-tok", "GH_TOKEN": "gh-tok"})
     assert cfg.mode is AuthMode.TOKEN
     assert cfg.source == "explicit"
-    assert cfg.client_kwargs() == {"github_token": _SECRET, "use_logged_in_user": False}
+    assert cfg.client_kwargs() == {"github": {"token": _SECRET, "use_logged_in_user": False}}
 
 
 def test_github_token_precedes_gh_token() -> None:
     cfg = resolve_auth(env={"GITHUB_TOKEN": "primary", "GH_TOKEN": "secondary"})
     assert cfg.source == "env:GITHUB_TOKEN"
-    assert cfg.client_kwargs()["github_token"] == "primary"
+    assert cfg.client_kwargs() == {"github": {"token": "primary", "use_logged_in_user": False}}
 
 
 def test_gh_token_used_when_github_token_absent() -> None:
@@ -41,7 +41,7 @@ def test_logged_in_user_fallback() -> None:
     cfg = resolve_auth(env={})
     assert cfg.mode is AuthMode.LOGGED_IN_USER
     assert cfg.source == "logged_in_user"
-    assert cfg.client_kwargs() == {"use_logged_in_user": True}
+    assert cfg.client_kwargs() == {"github": {"use_logged_in_user": True}}
 
 
 def test_headless_without_token_raises() -> None:

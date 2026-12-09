@@ -13,6 +13,7 @@ diagnostics/trace. ``events`` is left empty (not load-bearing, verified m86).
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -209,13 +210,30 @@ def sdk_backend(
     for entry in options.configuration.entries:
         if entry.is_llm and entry.output_schema is not None:
             build_submission_schema(entry.output_schema, options.configuration.root / "schemas")
-    agents = graph_custom_agents(root, options.configuration.entries)
+    grantable = options.grantable_tools
+    env = dict(options.env) if options.env is not None else None
+    if grantable is None and any(entry.terminal_tools for entry in options.configuration.entries):
+        from roundtable.capabilities import resolve_runtime_capabilities
+
+        capabilities = resolve_runtime_capabilities(
+            env=options.env, allow_logged_in_user=options.allow_logged_in_user
+        )
+        grantable = capabilities.builtin_tool_ids - capabilities.always_on_tool_ids
+        if capabilities.cli_path is not None:
+            env = {
+                **(os.environ if env is None else env),
+                "COPILOT_CLI_PATH": capabilities.cli_path,
+            }
+    agents = (
+        graph_custom_agents(root, options.configuration.entries)
+        if grantable is None
+        else graph_custom_agents(root, options.configuration.entries, grantable_tools=grantable)
+    )
     if options.mcp_servers_by_key:
         agents = {
             key: replace(spec, mcp_servers=options.mcp_servers_by_key.get(key))
             for key, spec in agents.items()
         }
-    env = dict(options.env) if options.env is not None else None
     auth = resolve_auth(env=env, allow_logged_in_user=options.allow_logged_in_user)
     with TemporaryDirectory(prefix="roundtable-sdk-", ignore_cleanup_errors=True) as base_dir:
         bridge = SdkBridge(

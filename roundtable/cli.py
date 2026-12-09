@@ -812,6 +812,14 @@ def _provenance(
         by_name = {e["name"]: e["value"] for e in effective}
         block["invocation"]["maxAttempts"] = by_name.get("max_attempts")
         block["invocation"]["concurrency"] = by_name.get("concurrency")
+    capabilities = getattr(args, "_runtime_capabilities", None)
+    if capabilities is not None:
+        block["copilotRuntime"] = {
+            "cliVersion": capabilities.cli_version,
+            "sdkVersion": capabilities.sdk_package_version,
+            "sdkProtocol": capabilities.sdk_protocol_version,
+            "toolSource": capabilities.tool_source,
+        }
     return block
 
 
@@ -1128,6 +1136,7 @@ def _cmd_review(args: argparse.Namespace) -> int:
             runtime_capabilities = _resolve_runtime_preflight_or_report("review", configuration)
         if runtime_capabilities is None:
             return EXIT_ERROR
+        args._runtime_capabilities = runtime_capabilities
     failures = None if live_preflight else _preflight_graph(configuration)
     if failures is not None:
         print("[review] agent graph is invalid — refusing to run:", file=sys.stderr)
@@ -1330,7 +1339,19 @@ def _execute_review(
     # Copilot config home. ``base_dir``/``session_id`` were minted up front by
     # ``_resolve_review_target`` so the worktree and persisted artifacts share one
     # session directory.
-    custom_agents = graph_custom_agents(bundle_root(), configuration.entries)
+    capabilities = getattr(args, "_runtime_capabilities", None)
+    grantable_tools = (
+        capabilities.builtin_tool_ids - capabilities.always_on_tool_ids
+        if capabilities is not None
+        else None
+    )
+    custom_agents = (
+        graph_custom_agents(bundle_root(), configuration.entries)
+        if grantable_tools is None
+        else graph_custom_agents(
+            bundle_root(), configuration.entries, grantable_tools=grantable_tools
+        )
+    )
     agent_count = len(custom_agents)
     # MCP provisioning is exact and per-agent: the graph names each server the
     # custom agent receives; no ambient/default server set is merged in.
@@ -1443,6 +1464,12 @@ def _execute_review(
             git_context=git_context_record,
             replay_context=replay_context.to_dict(),
             review_settings=getattr(args, "_review_settings", None),
+            grantable_tools=grantable_tools,
+            backend_env=(
+                {**os.environ, "COPILOT_CLI_PATH": capabilities.cli_path}
+                if capabilities is not None and capabilities.cli_path is not None
+                else None
+            ),
         )
     except Exception as err:
         print(f"[review] pipeline failed: {err}", file=sys.stderr)

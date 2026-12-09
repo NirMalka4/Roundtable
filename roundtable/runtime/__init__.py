@@ -12,6 +12,7 @@ from .agent_setup import (
     graph_custom_agents,
     load_mcp_needs_map,
     parse_agent_file,
+    resolve_terminal_tools,
     system_prompts_by_key,
     validate_agents,
 )
@@ -29,6 +30,7 @@ __all__ = [
     "is_judge_like_agent",
     "load_mcp_needs_map",
     "parse_agent_file",
+    "resolve_terminal_tools",
     "system_prompts_by_key",
     "try_resolve_canonical_id",
     "validate_agents",

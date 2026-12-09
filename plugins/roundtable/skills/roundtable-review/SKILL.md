@@ -32,7 +32,9 @@ If the requested action is ambiguous, clarify it before executing.
    - Missing or ambiguous baseline: ask for the session or an explicit full-review choice.
    - Replay: retain `--input-from`; it repeats the frozen corpus, not fresh changes.
 3. Before each helper command, run `roundtable --version`. Stop with `runtime-missing`
-   when that preflight cannot execute. The managed CLI rejects an inconsistent runtime.
+   when that command is not found. If bootstrap already ran, suggest opening a new
+   terminal; otherwise point to `python scripts/bootstrap.py` from the current
+   Roundtable checkout. If the command runs but fails, report its diagnostic.
 4. Run `roundtable skill plan-review` with those inputs. It validates the boundary and
    prints the exact JSON `argv`; it never starts a review.
 5. Show the planned command when clarification or confirmation is still needed. Otherwise execute

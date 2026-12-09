@@ -3,6 +3,16 @@
 Roundtable requires Python 3.12+, Git, and the GitHub Copilot CLI installed and
 signed in. It installs as a user-level tool on Windows, Linux, and macOS.
 
+The verified Copilot pairing is CLI `1.0.123` with `microsoft-copilot-sdk`
+`2.0.10` (wire protocol 4). Roundtable uses the `copilot` executable on `PATH` unless
+`COPILOT_CLI_PATH` points to a specific executable. Other CLI versions must pass
+the SDK handshake and tool checks; older protocol-3 CLIs do not work with this
+SDK. You can keep a different interactive CLI and point
+`COPILOT_CLI_PATH` at a separate compatible executable for Roundtable.
+When upgrading from the old `github-copilot-sdk`, use bootstrap for the
+managed install or a fresh virtual environment for development. Do not
+install both SDK distributions in one environment: both import as `copilot`.
+
 ## From a clone
 
 Clone the repository, then run:
@@ -163,7 +173,15 @@ the expected release as installed and latest.
 
 ## Troubleshooting
 
-- **Command not found:** open a new terminal.
+- **Command not found:** open a new terminal if you already ran bootstrap.
+  If the command is still missing, run bootstrap from the current checkout.
+- **Review skill asks for a numeric PR ID plus a checkout:** that is an obsolete
+  standalone skill. Rerun bootstrap from the current checkout to migrate to the
+  managed plugin, then restart Copilot. The current skill takes a full PR URL.
+- **SDK protocol mismatch:** check the detected CLI executable and versions in
+  the error. Use the verified pairing above rather than changing the SDK inside
+  the managed installation. `roundtable doctor --static` does not check the
+  handshake or live tools.
 - **Dependency download failed:** set your approved `PIP_INDEX_URL` and retry.
 - **Feed authentication failed:** follow the feed's **Connect to feed** pip
   instructions, then retry.

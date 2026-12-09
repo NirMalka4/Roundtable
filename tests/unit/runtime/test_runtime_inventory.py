@@ -18,8 +18,10 @@ import yaml
 import roundtable.backend as backend
 import roundtable.bundle as bundle
 from roundtable.backend.sdk.auth import AuthConfig, AuthMode
-from roundtable.backend.sdk.compat import SdkVersions
+from roundtable.backend.sdk.compat import CopilotRuntime, SdkVersions
 from roundtable.capabilities import inventory
+
+_RUNTIME = CopilotRuntime("/test/copilot", "1.0.84-1", SdkVersions("1.0.10rc1", "3"))
 
 
 class _ToolApi:
@@ -57,6 +59,7 @@ class _ProbeClient:
         list_error: BaseException | None = None,
         send_error: BaseException | None = None,
         models_barrier: threading.Barrier | None = None,
+        start_error: RuntimeError | None = None,
     ) -> None:
         self.models = ["gpt-5.6-sol"] if models is None else models
         self.builtin = ["view", "powershell", "sql"] if builtin is None else builtin
@@ -64,12 +67,15 @@ class _ProbeClient:
         self.list_error = list_error
         self.send_error = send_error
         self.models_barrier = models_barrier
+        self.start_error = start_error
         self.lifecycle: list[str] = []
         self.sessions: list[_ProbeSession] = []
         self.session_kwargs: list[dict[str, Any]] = []
 
     async def start(self) -> None:
         self.lifecycle.append("start")
+        if self.start_error:
+            raise self.start_error
 
     async def list_models(self) -> list[Any]:
         self.lifecycle.append("list_models")
@@ -89,7 +95,7 @@ class _ProbeClient:
 
     async def create_session(self, **kwargs: Any) -> _ProbeSession:
         self.session_kwargs.append(kwargs)
-        agent = kwargs["custom_agents"][0]
+        agent = kwargs["agents"]["definitions"][0]
         names = self.always_on if agent.get("tools") == [] else self.builtin
         session = _ProbeSession(names, self.send_error)
         self.sessions.append(session)
@@ -105,21 +111,25 @@ def _install_runtime(
     factory,
 ) -> None:
     monkeypatch.setattr(bundle, "home_root", lambda: tmp_path)
-    monkeypatch.setattr(inventory, "copilot_cli_version", lambda: "1.0.84-1")
-    monkeypatch.setattr(
-        backend,
-        "sdk_versions",
-        lambda: SdkVersions(package="1.0.10rc1", protocol="3"),
-    )
+    monkeypatch.setattr(backend, "resolve_copilot_runtime", lambda _env: _RUNTIME)
     monkeypatch.setattr(
         backend,
         "require_sdk",
-        lambda: SimpleNamespace(CopilotClient=lambda **_kwargs: factory()),
+        lambda: SimpleNamespace(
+            CopilotClient=lambda **_kwargs: factory(),
+            RuntimeConnection=SimpleNamespace(for_spawned_stdio=lambda **kwargs: kwargs),
+        ),
     )
     monkeypatch.setattr(
         backend,
         "resolve_auth",
-        lambda: AuthConfig(AuthMode.LOGGED_IN_USER, "test"),
+        lambda **_kwargs: AuthConfig(AuthMode.LOGGED_IN_USER, "test"),
+    )
+
+
+def _runtime_cache_path():
+    return inventory._cache_path(
+        _RUNTIME.version, _RUNTIME.sdk.protocol, _RUNTIME.path, _RUNTIME.sdk.package
     )
 
 
@@ -218,7 +228,7 @@ def test_probe_prefers_low_cost_model(monkeypatch, tmp_path) -> None:
 def test_invalid_cache_shapes_reprobe_automatically(monkeypatch, tmp_path, data: str) -> None:
     client = _ProbeClient()
     _install_runtime(monkeypatch, tmp_path, lambda: client)
-    path = inventory._cache_path("1.0.84-1", "3")
+    path = _runtime_cache_path()
     path.parent.mkdir(parents=True)
     path.write_text(data, encoding="utf-8")
 
@@ -231,7 +241,7 @@ def test_invalid_cache_shapes_reprobe_automatically(monkeypatch, tmp_path, data:
 def test_invalid_cache_read_and_rewrite_are_both_inside_cache_lock(monkeypatch, tmp_path) -> None:
     client = _ProbeClient()
     _install_runtime(monkeypatch, tmp_path, lambda: client)
-    path = inventory._cache_path("1.0.84-1", "3")
+    path = _runtime_cache_path()
     path.parent.mkdir(parents=True)
     path.write_text("{not-json", encoding="utf-8")
     locked = False
@@ -425,6 +435,23 @@ def test_model_failure_stops_without_tool_sessions(monkeypatch, tmp_path) -> Non
     assert client.sessions == []
 
 
+def test_protocol_mismatch_reports_selected_runtime_before_any_model_work(monkeypatch, tmp_path):
+    client = _ProbeClient(start_error=RuntimeError("SDK protocol version mismatch"))
+    _install_runtime(monkeypatch, tmp_path, lambda: client)
+
+    with pytest.raises(RuntimeError, match=r"Copilot CLI 1\.0\.84-1.*COPILOT_CLI_PATH"):
+        inventory.resolve_runtime_capabilities()
+
+    assert client.lifecycle == ["start", "stop"]
+    assert client.sessions == []
+
+
+def test_tool_cache_does_not_cross_executables_with_the_same_version():
+    assert _runtime_cache_path() != inventory._cache_path(
+        _RUNTIME.version, _RUNTIME.sdk.protocol, "/another/copilot", _RUNTIME.sdk.package
+    )
+
+
 def test_probe_failure_disconnects_session_and_stops_client(monkeypatch, tmp_path) -> None:
     client = _ProbeClient(send_error=RuntimeError("probe failed"))
     _install_runtime(monkeypatch, tmp_path, lambda: client)
@@ -457,7 +484,7 @@ def test_lock_failure_blocks_before_probe_and_stops_client(monkeypatch, tmp_path
 def test_cache_write_failure_blocks_and_preserves_previous_file(monkeypatch, tmp_path) -> None:
     client = _ProbeClient()
     _install_runtime(monkeypatch, tmp_path, lambda: client)
-    path = inventory._cache_path("1.0.84-1", "3")
+    path = _runtime_cache_path()
     path.parent.mkdir(parents=True)
     path.write_text("previous", encoding="utf-8")
     monkeypatch.setattr(inventory, "_read_tool_cache", lambda *_args, **_kwargs: None)

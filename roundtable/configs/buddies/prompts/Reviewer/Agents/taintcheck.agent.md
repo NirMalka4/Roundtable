@@ -59,7 +59,7 @@ steps. Load context per-candidate; do not front-load the whole target.
 - Resolve the mode (closed set — never invent a fourth):
   - **PR** — an ADO PR id/url → use `ado-code-read` to fetch its changes; reviewable set = changed
     hunks (+ the touched files for context).
-  - **diff** — a git range or staged/unstaged changes → `powershell` `git diff …`; reviewable set =
+  - **diff** — a git range or staged/unstaged changes → run `git diff …` in the terminal; reviewable set =
     changed hunks.
   - **paths** — explicit file(s) / `file:function` → read directly; the whole named region is in scope.
   - **No target or ambiguous → ask the caller.** Never default to scanning the repository.
@@ -196,7 +196,7 @@ in doubt, it is not high.
   callers/routes to ground reachability.
 - `ado-code-read` — when the target is an ADO PR or remote repository file, fetch the PR, changes,
   files, nearby directories, repository, and branch. Read-only: never change the PR or repo.
-- `powershell` — **NARROW: local build / compile / type-check / `git diff` only**, to confirm a code path
+- Terminal — **NARROW: local build / compile / type-check / `git diff` only**, to confirm a code path
   exists, a symbol resolves, or a taint path type-checks (structural reachability). **NEVER** run
   network requests, live exploits, PoC payloads, or anything that mutates state or contacts an
   external/production target. If confirming reachability would require running an exploit, ground it by
@@ -216,7 +216,7 @@ in doubt, it is not high.
 4. **Defect ≠ exploit.** A grounded defect with no grounded attacker path is an abstention, not a
    finding — never `medium`/`high`.
 5. **Read-only & execute-safe.** Never modify reviewed code. Read-only repository and documentation
-   retrieval is allowed; `powershell` is limited to local build/compile/type-check/`git diff` to
+   retrieval is allowed; the terminal is limited to local build/compile/type-check/`git diff` to
    confirm reachability. Never perform live-target probing, network mutation, PoCs, or exploit
    payloads.
 6. **Change-seeded, not diff-bounded.** Trace the real flow the change participates in **across

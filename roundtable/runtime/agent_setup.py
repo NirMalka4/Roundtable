@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -129,23 +129,51 @@ def _tool_policy_prompt(entry: Any) -> str:
     if policy is None:
         return ""
     lines = ["## Tool execution policy"]
-    if policy.powershell is not None:
-        lines.append(_powershell_policy_line(policy.powershell))
-    if policy.read_powershell is not None:
-        lines.append(_read_powershell_policy_line(policy.read_powershell))
-    return "\n".join(lines)
+    for name in policy.tool_names:
+        limits = getattr(policy, name)
+        if name.startswith("read_"):
+            lines.append(f"- `{name}.delay` is capped at {limits.poll_cap_seconds} seconds.")
+        else:
+            detached = "allowed" if limits.detached_allowed else "disabled"
+            lines.append(
+                f"- `{name}` invocations are capped at {limits.invocation_cap_seconds} "
+                f"seconds; detached execution is {detached}."
+            )
+    return "\n".join(lines) if len(lines) > 1 else ""
 
 
-def _powershell_policy_line(policy: Any) -> str:
-    detached = "allowed" if policy.detached_allowed else "disabled"
-    return (
-        f"- `powershell` invocations are capped at {policy.invocation_cap_seconds} "
-        f"seconds; detached execution is {detached}."
-    )
+def resolve_terminal_tools(entry: GraphEntry, grantable_tools: Collection[str]) -> tuple[str, ...]:
+    """Select the first complete grantable terminal family, if any."""
+    from roundtable.graph import terminal_tool_family
+
+    for shell in entry.terminal_tools:
+        family = terminal_tool_family(shell)
+        if all(tool in grantable_tools for tool in family):
+            return family
+    return ()
 
 
-def _read_powershell_policy_line(policy: Any) -> str:
-    return f"- `read_powershell.delay` is capped at {policy.poll_cap_seconds} seconds."
+def _effective_terminal_entry(entry: GraphEntry, grantable_tools: Collection[str]) -> GraphEntry:
+    from roundtable.graph import terminal_tool_family
+
+    if not entry.terminal_tools:
+        return entry
+    family = resolve_terminal_tools(entry, grantable_tools)
+    if not family:
+        raise ValueError(
+            f"{entry.key}: no complete terminal tool family available "
+            f"(requires one of {', '.join(entry.terminal_tools)})"
+        )
+    policy = entry.tool_policy
+    if policy is not None:
+        unused = (
+            tool
+            for shell in entry.terminal_tools
+            for tool in terminal_tool_family(shell)
+            if tool not in family and tool in policy.tool_names
+        )
+        policy = replace(policy, **dict.fromkeys(unused))
+    return replace(entry, tools=(*(entry.tools or ()), *family), tool_policy=policy)
 
 
 @dataclass(frozen=True)
@@ -184,7 +212,10 @@ def _native_agent_fields(entry: Any, bundle_root: Path) -> NativeAgentFields:
 
 
 def graph_custom_agents(
-    bundle_root: Path, entries: tuple[GraphEntry, ...] | None = None
+    bundle_root: Path,
+    entries: tuple[GraphEntry, ...] | None = None,
+    *,
+    grantable_tools: Collection[str] | None = None,
 ) -> dict[str, NativeAgentFields]:
     """Map ``GraphEntry.key`` → :class:`NativeAgentFields`, for every ``is_llm`` agent.
 
@@ -195,7 +226,15 @@ def graph_custom_agents(
         from roundtable.graph import get_configuration
 
         entries = get_configuration().entries
-    return {e.key: _native_agent_fields(e, bundle_root) for e in entries if e.is_llm}
+    if grantable_tools is None:
+        from roundtable.capabilities import always_on_tool_names, builtin_tool_names
+
+        grantable_tools = builtin_tool_names() - always_on_tool_names()
+    return {
+        e.key: _native_agent_fields(_effective_terminal_entry(e, grantable_tools), bundle_root)
+        for e in entries
+        if e.is_llm
+    }
 
 
 def load_mcp_needs_map(
@@ -326,6 +365,7 @@ def validate_agents(
         builtin_tool_names,
         inventory_provenance,
     )
+    from roundtable.graph import terminal_tool_family
     from roundtable.mcp import (
         registered_server_names,
         server_tool_names,
@@ -375,6 +415,7 @@ def validate_agents(
     errors.extend(get_executor(cfg.executor).validate(entries))
 
     known_servers = registered_server_names()
+    grantable_tools = set(known_builtins) - set(always_on)
     for entry in entries:
         if not entry.is_llm:
             continue
@@ -440,8 +481,18 @@ def validate_agents(
                         f"{entry.key}: tool `{tool}` is absent from MCP server "
                         f"`{server}` inventory {sorted(available)}"
                     )
+        if entry.terminal_tools and not resolve_terminal_tools(entry, grantable_tools):
+            errors.append(
+                f"{entry.key}: no complete terminal tool family available "
+                f"(requires one of {', '.join(entry.terminal_tools)}; {capability_provenance})"
+            )
         if entry.tool_policy is not None and entry.tools is not None:
-            missing_policy_tools = set(entry.tool_policy.tool_names) - set(entry.tools)
+            terminal_tools = {
+                tool for shell in entry.terminal_tools for tool in terminal_tool_family(shell)
+            }
+            missing_policy_tools = (
+                set(entry.tool_policy.tool_names) - set(entry.tools) - terminal_tools
+            )
             for tool in sorted(missing_policy_tools):
                 errors.append(
                     f"{entry.key}: tool_policy configures `{tool}` but `tools` does not grant it"
@@ -685,7 +736,10 @@ def _validate_agent_identity(graph_config: Any) -> list[str]:
 
 
 def system_prompts_by_key(
-    bundle_root: Path, entries: tuple[GraphEntry, ...] | None = None
+    bundle_root: Path,
+    entries: tuple[GraphEntry, ...] | None = None,
+    *,
+    grantable_tools: Collection[str] | None = None,
 ) -> dict[str, str]:
     """Map ``GraphEntry.key`` → fully composed system prompt, from the graph SSOT.
 
@@ -696,8 +750,9 @@ def system_prompts_by_key(
     ``shared_context`` files the composer reads. Used by the ``--dump-prompts`` T0
     parity dump (``system.md``).
     """
-    if entries is None:
-        from roundtable.graph import get_configuration
-
-        entries = get_configuration().entries
-    return {e.key: full_system_prompt(e, bundle_root) for e in entries if e.is_llm}
+    return {
+        key: fields.prompt
+        for key, fields in graph_custom_agents(
+            bundle_root, entries, grantable_tools=grantable_tools
+        ).items()
+    }

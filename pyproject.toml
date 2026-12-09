@@ -22,9 +22,9 @@ dependencies = [
     "jsonschema==4.26.0",
     "referencing==0.37.0",
     # The LLM backend. The SDK (imported as `copilot`) speaks a version-checked
-    # JSON-RPC protocol to the local `copilot` CLI, so the pin is EXACT — a
-    # floating range would risk a silent protocol mismatch.
-    "github-copilot-sdk==1.0.10rc1",
+    # JSON-RPC protocol to the local `copilot` CLI. Update this exact pin with the
+    # verified CLI/protocol pairing in roundtable/backend/sdk/compat.py.
+    "microsoft-copilot-sdk==2.0.10",
 ]
 
 [project.optional-dependencies]

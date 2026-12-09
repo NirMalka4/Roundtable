@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from roundtable.backend import DEFAULT_RETENTION_POLICY, RetentionPolicy
+from roundtable.graph import terminal_tool_family
 
 # Argument keys worth recording for review observability — all identify *what the
 # agent acted on* (which file/pattern it read, or which PR/thread/repo an MCP tool
@@ -87,7 +88,7 @@ _SAFE_TOOL_FACT_KEYS = frozenset(
     }
 )
 _SAFE_TOOL_ERROR_KEYS = ("source", "type", "code", "timeoutOwner", "message")
-_SHELL_TOOLS = frozenset({"powershell", "read_powershell", "stop_powershell", "list_powershell"})
+_SHELL_TOOLS = frozenset(terminal_tool_family("powershell") + terminal_tool_family("bash"))
 _SAFE_SHELL_ERROR_MESSAGES = frozenset(
     {"timeout", "timed out", "deadline exceeded", "cancelled", "canceled"}
 )

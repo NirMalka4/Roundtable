@@ -1,6 +1,6 @@
 """Import guard + version surface for the SDK backend.
 
-The ``github-copilot-sdk`` (imported as ``copilot``) is the LLM backend's core
+The ``microsoft-copilot-sdk`` (imported as ``copilot``) is the LLM backend's core
 dependency. Two concerns live here so no other module hard-imports ``copilot``:
 
 * :func:`require_sdk` — lazy-import with a single, actionable error if the package
@@ -12,29 +12,68 @@ dependency. Two concerns live here so no other module hard-imports ``copilot``:
 The SDK speaks a *version-checked* JSON-RPC protocol to the local ``copilot`` CLI;
 the real handshake happens inside ``CopilotClient.start()`` (which raises on a
 mismatch — classified as :attr:`errors.BackendOutcome.PROTOCOL_MISMATCH`). This
-module only proves the Python package is importable and pinned as expected; it
-does not itself talk to the CLI.
+module checks the installed pair without opening a session.
 """
 
 from __future__ import annotations
 
+import os
+import re
+import shutil
+import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 # Pinned EXACT in pyproject (core dependency) — the wire protocol is version-locked
 # to the CLI, so a drifting install is a real hazard, not a nuisance. Kept here as
 # the single source for the runtime belt-and-suspenders check below.
-PINNED_SDK_VERSION = "1.0.10rc1"
+SDK_DISTRIBUTION = "microsoft-copilot-sdk"
+PINNED_SDK_VERSION = "2.0.10"
+VERIFIED_SDK_PROTOCOL = "4"
+VERIFIED_CLI_VERSION = "1.0.123"
 
 _INSTALL_HINT = (
-    "The 'github-copilot-sdk' package (the LLM backend) is not importable — this "
-    "indicates a broken or incomplete install. Reinstall with:\n"
-    "    pip install --force-reinstall roundtable"
+    f"The {SDK_DISTRIBUTION!r} package (the LLM backend) is not importable — this "
+    "indicates a broken or incomplete install. Rerun scripts/bootstrap.py from "
+    "the Roundtable checkout."
 )
 
 
 class SdkUnavailableError(ImportError):
-    """``github-copilot-sdk`` is not importable (broken/incomplete install)."""
+    """The Copilot SDK is missing or incompatible."""
+
+
+@dataclass(frozen=True)
+class CopilotRuntime:
+    path: str
+    version: str
+    sdk: SdkVersions
+
+    def connection(
+        self,
+        sdk: ModuleType,
+        *,
+        env: dict[str, str] | None = None,
+        working_directory: str | None = None,
+        base_directory: str | None = None,
+    ) -> Any:
+        return sdk.RuntimeConnection.for_spawned_stdio(
+            path=self.path,
+            env=env,
+            working_directory=working_directory,
+            base_directory=base_directory,
+        )
+
+    def mismatch_hint(self) -> str:
+        return (
+            f"Detected Copilot CLI {self.version} at {self.path!r}, "
+            f"SDK {self.sdk.package} (protocol {self.sdk.protocol}). "
+            f"Use Copilot CLI {VERIFIED_CLI_VERSION} with SDK {PINNED_SDK_VERSION}, "
+            "or set COPILOT_CLI_PATH to that compatible executable."
+        )
 
 
 @dataclass(frozen=True)
@@ -78,6 +117,42 @@ def sdk_versions() -> SdkVersions:
     return SdkVersions(package=package, protocol=protocol)
 
 
+def resolve_copilot_runtime(env: Mapping[str, str] | None = None) -> CopilotRuntime:
+    """Check the exact executable that will be used for the SDK handshake."""
+    versions = sdk_versions()
+    if not versions.matches_pin or versions.protocol != VERIFIED_SDK_PROTOCOL:
+        raise SdkUnavailableError(
+            f"Detected Copilot SDK {versions.package} (protocol {versions.protocol}); "
+            f"Roundtable requires SDK {PINNED_SDK_VERSION} (protocol {VERIFIED_SDK_PROTOCOL}). "
+            "Rerun scripts/bootstrap.py from the Roundtable checkout."
+        )
+    lookup = os.environ if env is None else env
+    override = lookup.get("COPILOT_CLI_PATH")
+    candidate = override or shutil.which("copilot", path=lookup.get("PATH", os.defpath))
+    if not candidate or not Path(candidate).is_file():
+        raise RuntimeError(
+            "GitHub Copilot CLI not found. Install Copilot CLI "
+            f"{VERIFIED_CLI_VERSION} or set COPILOT_CLI_PATH to a compatible executable."
+        )
+    path = str(Path(candidate).resolve())
+    command = ["node", path] if path.endswith(".js") else [path]
+    try:
+        result = subprocess.run(
+            [*command, "--no-auto-update", "--version"],
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"Could not determine Copilot CLI version at {path!r}.") from exc
+    match = re.search(r"\bCopilot CLI (\d+\.\d+\.\d+(?:-[\w.]+)?)", result.stdout)
+    if match is None:
+        raise RuntimeError(f"Could not determine Copilot CLI version at {path!r}.")
+    return CopilotRuntime(path, match.group(1), versions)
+
+
 def require_terminal_tool_support() -> ModuleType:
     """Fail startup unless the pinned SDK exposes the terminal-tool contract."""
 
@@ -86,7 +161,7 @@ def require_terminal_tool_support() -> ModuleType:
     annotations = getattr(tool, "__annotations__", {})
     if tool is None or "parameters" not in annotations or "is_terminal" not in annotations:
         raise SdkUnavailableError(
-            "The installed github-copilot-sdk lacks terminal custom-tool support "
+            f"The installed {SDK_DISTRIBUTION} lacks terminal custom-tool support "
             f"required by Roundtable; install version {PINNED_SDK_VERSION}."
         )
     return copilot

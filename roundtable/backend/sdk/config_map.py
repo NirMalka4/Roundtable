@@ -3,7 +3,7 @@
 The agent is passed **programmatically**: rather than installing a native
 ``.agent.md`` for the SDK to discover on disk, the runner hands in the agent's
 composed prompt + description (from the graph SSOT) and this builds a
-``custom_agents=[CustomAgentConfig]`` list, selecting it by ``agent`` name. So the
+``agents.definitions`` list, selecting it by ``agents.selected`` name. So the
 SDK backend needs no on-disk agents dir.
 
 Graph-owned tools, prompt, description and MCP servers ride on the programmatic
@@ -15,13 +15,13 @@ cannot honour (``copilot/session.py``). Roundtable runs each agent as the sessio
 primary agent, so pinning the model there is the only way it binds — and it makes an
 unavailable id fail loud at ``session.create`` instead of quietly rerouting the run.
 
-Hermetic isolation is **explicit**, not a default. Under ``mode='copilot-cli'`` the
+Hermetic isolation is **explicit**, not a default. Under ``mode='coding-agent'`` the
 SDK would otherwise discover workspace MCP/skill config and always load the ambient
 custom-instruction files (``.github/copilot-instructions.md``, ``AGENTS.md``); the
 safe ``skip_custom_instructions`` / ``custom_agents_local_only`` defaults apply only
 in ``empty`` mode (``copilot/_mode.py``). So ``build_session_kwargs`` forces
-``enable_config_discovery=False``, ``skip_custom_instructions=True``,
-``enable_skills=False`` and ``custom_agents_local_only=True`` — the review sees only
+``enable_config_discovery=False``, skips custom instructions, disables skills,
+and limits agent discovery — the review sees only
 the ``mcp_servers`` + prompt we inject. Per-review filesystem state (session store,
 ``COPILOT_HOME``) is isolated by the ephemeral ``base_directory`` the bridge owns.
 The approve-all permission handler resolves prompts for tools the SDK exposes; it
@@ -84,7 +84,7 @@ def build_session_kwargs(
 ) -> dict[str, Any]:
     """Build the kwargs passed to ``create_session``/``resume_session``.
 
-    ``agent`` selects the programmatic agent defined in ``custom_agents``; ``prompt``
+    ``agent`` selects the programmatic agent defined in ``agents.definitions``; ``prompt``
     is its full composed system prompt (from the graph SSOT).
     """
     cfg = build_custom_agent(
@@ -96,19 +96,17 @@ def build_session_kwargs(
         mcp_servers=mcp_servers,
     )
     kwargs: dict[str, Any] = {
-        "agent": agent,
-        "custom_agents": [cfg],
+        "agents": {"selected": agent, "definitions": [cfg], "local_discovery_only": True},
         "enable_config_discovery": False,
-        "skip_custom_instructions": True,
-        "enable_skills": False,
-        "custom_agents_local_only": True,
+        "instructions": {"skip_custom_instructions": True},
+        "skills": {"enabled": False},
     }
     if execution_policy is not None:
-        kwargs["hooks"] = tool_deadline_hooks(execution_policy)
+        kwargs["hooks"] = {"handlers": tool_deadline_hooks(execution_policy)}
     if model:
         kwargs["model"] = model
     if reasoning_effort:
-        kwargs["reasoning_effort"] = reasoning_effort
+        kwargs["inference"] = {"reasoning_effort": reasoning_effort}
     if cwd is not None:
         kwargs["working_directory"] = cwd
     return kwargs

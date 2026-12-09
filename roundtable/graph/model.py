@@ -157,15 +157,20 @@ class ToolPolicy:
 
     powershell: PowershellToolPolicy | None = None
     read_powershell: ReadPowershellToolPolicy | None = None
+    bash: PowershellToolPolicy | None = None
+    read_bash: ReadPowershellToolPolicy | None = None
 
     @property
     def tool_names(self) -> tuple[str, ...]:
-        names: list[str] = []
-        if self.powershell is not None:
-            names.append("powershell")
-        if self.read_powershell is not None:
-            names.append("read_powershell")
-        return tuple(names)
+        return tuple(
+            name
+            for name in ("powershell", "read_powershell", "bash", "read_bash")
+            if getattr(self, name) is not None
+        )
+
+
+def terminal_tool_family(shell: str) -> tuple[str, ...]:
+    return (shell, f"read_{shell}", f"stop_{shell}", f"list_{shell}")
 
 
 @dataclass(frozen=True)
@@ -228,6 +233,7 @@ class GraphEntry:
     # ``<server>/<tool>`` MCP tools. The runtime silently ignores a name it does not
     # serve, so doctor rejects unknown names before a review starts.
     tools: tuple[str, ...] | None = None
+    terminal_tools: tuple[str, ...] = ()
     # Optional execution controls keyed by concrete SDK tool names. The graph owns
     # the declaration; the SDK backend only compiles and enforces it.
     tool_policy: ToolPolicy | None = None
@@ -726,10 +732,41 @@ def validate_graph_config(
             errors.append(f"{entry.key}: fan_out is only valid on kind=map (got kind={entry.kind})")
         if entry.tools is not None and entry.kind != "llm":
             errors.append(f"{entry.key}: tools is only valid on kind=llm (got kind={entry.kind})")
+        if entry.terminal_tools and (
+            entry.kind != "llm"
+            or entry.tools is None
+            or len(set(entry.terminal_tools)) != len(entry.terminal_tools)
+            or set(entry.terminal_tools) - {"bash", "powershell"}
+        ):
+            errors.append(
+                f"{entry.key}: terminal_tools requires an LLM tool allowlist and "
+                "unique bash or powershell alternatives"
+            )
+        elif entry.terminal_tools and any(
+            set(terminal_tool_family(shell)).intersection(entry.tools or ())
+            for shell in entry.terminal_tools
+        ):
+            errors.append(f"{entry.key}: terminal_tools must not overlap tools")
         if entry.tool_policy is not None and entry.kind != "llm":
             errors.append(
                 f"{entry.key}: tool_policy is only valid on kind=llm (got kind={entry.kind})"
             )
+        if entry.tool_policy is not None:
+            policy_tools = set(entry.tool_policy.tool_names)
+            # Every possible grant must have at most one invocation and poll policy.
+            for shell in entry.terminal_tools or ("",):
+                effective = (
+                    policy_tools
+                    if entry.tools is None
+                    else policy_tools
+                    & (set(entry.tools) | (set(terminal_tool_family(shell)) if shell else set()))
+                )
+                if {"bash", "powershell"} <= effective or {
+                    "read_bash",
+                    "read_powershell",
+                } <= effective:
+                    errors.append(f"{entry.key}: conflicting shell tool policies")
+                    break
 
         # A ``consolidation`` block is the declarative surface of the generic
         # ``consolidate`` reducer: the two are mutually implied, and the named extract
