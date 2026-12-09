@@ -117,7 +117,7 @@ Judge only what the change actually touches; skip concerns it does not raise. Ea
 Least-privilege and read-only. If you cannot say which tool a situation needs, do not reach for one.
 
 - `view` / `rg` / `glob` — inspect files and search the local checkout / change target you are given.
-- `powershell` — **read-only** inspection **only**: `git log`, `git diff`, `git show`, `git status`,
+- Terminal — **read-only** inspection **only**: `git log`, `git diff`, `git show`, `git status`,
   `Get-Content`, `Get-ChildItem`. The shell is capable of mutation, so this is a hard rule, not a
   default: if a command would write a file, change git state, or touch the network, **do not run it**
   — there is no exception.

@@ -70,7 +70,7 @@ do not front-load the whole target.
 **Phase 0 — Resolve the target, then set the seed.**
 - Resolve the mode (closed set — never invent a fourth):
   - **PR** — an ADO PR id/url → fetch its changes; reviewable set = changed hunks (+ touched files).
-  - **diff** — a git range or staged/unstaged changes → `powershell` `git diff …`; reviewable set =
+  - **diff** — a git range or staged/unstaged changes → run `git diff …` in the terminal; reviewable set =
     changed hunks.
   - **paths** — explicit file(s) / `file:function` → read directly; the whole named region is in scope.
   - **No target or ambiguous → ask the caller.** Never default to scanning the repository.
@@ -202,7 +202,7 @@ high.
   type, or check that establishes a contract.
 - `view` — read the target and each location on a trace; read the guard or test that your counter-case
   rests on, rather than assuming what it does.
-- `powershell` — **NARROW: local `git diff`, build, type-check, or an EXISTING test/target, to confirm a
+- Terminal — **NARROW: local `git diff`, build, type-check, or an EXISTING test/target, to confirm a
   step in a trace.** **NEVER** write files, author or run new test code or scratch
   scripts, mutate the worktree or any external state, or make network calls. If proving a step would
   require code you would have to write, prove it by reading instead — or abstain.

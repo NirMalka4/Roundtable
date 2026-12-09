@@ -120,21 +120,21 @@ class FakeClient:
         self,
         *,
         session_id: str,
-        enable_session_store: bool,
-        on_event: Callable[[Any], None],
+        state: dict[str, Any],
+        events: dict[str, Any],
         **kw: Any,
     ) -> FakeSession:
         self.created.append(session_id)
         self.last_open_kw = kw
-        assert enable_session_store is True
-        return self._open(on_event)
+        assert state["enable_cross_session_store"] is True
+        return self._open(events["on_event"])
 
     async def resume_session(
-        self, session_id: str, *, on_event: Callable[[Any], None], **kw: Any
+        self, session_id: str, *, events: dict[str, Any], **kw: Any
     ) -> FakeSession:
         self.resumed.append(session_id)
         self.last_open_kw = kw
-        return self._open(on_event)
+        return self._open(events["on_event"])
 
 
 def record_kwargs(client: FakeClient, kw: dict[str, Any]) -> FakeClient:

@@ -41,8 +41,7 @@ def test_start_passes_auth_kwargs(started: Callable[[FakeClient], SdkBridge]) ->
     client = FakeClient()
     started(client)
     assert client.started is True
-    assert client.kwargs["github_token"] == "tok"
-    assert client.kwargs["use_logged_in_user"] is False
+    assert client.kwargs["github"] == {"token": "tok", "use_logged_in_user": False}
 
 
 def test_first_turn_creates_then_retry_resumes(started: Callable[[FakeClient], SdkBridge]) -> None:
@@ -69,9 +68,9 @@ def test_submission_tool_and_handler_are_registered_on_create_and_resume(
         lambda _value, _calls: SubmissionValidation(True),
     )
     bridge.run_turn("sid-1", "hello", timeout_s=5, submission=submission)
-    created_tool = client.last_open_kw["tools"][0]
+    created_tool = client.last_open_kw["tools"]["definitions"][0]
     bridge.run_turn("sid-1", "feedback", timeout_s=5, submission=submission)
-    resumed_tool = client.last_open_kw["tools"][0]
+    resumed_tool = client.last_open_kw["tools"]["definitions"][0]
     assert created_tool.name == resumed_tool.name == "roundtable_submit_output"
     assert callable(created_tool.handler) and callable(resumed_tool.handler)
 
@@ -120,7 +119,7 @@ def test_submission_validation_receives_ephemeral_read_output(
         tool_output_names=frozenset({"view"}),
     )
     bridge.run_turn("sid-1", "hello", timeout_s=5, submission=submission)
-    tool = client.last_open_kw["tools"][0]
+    tool = client.last_open_kw["tools"]["definitions"][0]
     asyncio.run(tool.handler(SimpleNamespace(arguments={"output": {}})))
 
     assert captured["calls"][0]["output"] == "exact source excerpt"
@@ -139,9 +138,9 @@ def test_permission_handler_wired_into_create_and_resume(
     bridge.start()
     try:
         bridge.run_turn("sid-1", "hello", timeout_s=5)
-        assert client.last_open_kw["on_permission_request"] is sentinel
+        assert client.last_open_kw["permissions"]["on_request"] is sentinel
         bridge.run_turn("sid-1", "feedback", timeout_s=5)
-        assert client.last_open_kw["on_permission_request"] is sentinel
+        assert client.last_open_kw["permissions"]["on_request"] is sentinel
     finally:
         bridge.close()
 

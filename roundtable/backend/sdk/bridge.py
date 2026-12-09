@@ -34,7 +34,7 @@ from typing import Any
 from ..result import OutputSubmission
 from ..usage import NOT_APPLICABLE_BILLING, BillingValue
 from .auth import AuthConfig
-from .compat import require_sdk
+from .compat import CopilotRuntime, require_sdk, resolve_copilot_runtime
 from .errors import BackendOutcome, classify_error
 from .event_loop_thread import EventLoopThread
 from .events import event_data, event_type
@@ -97,6 +97,7 @@ class SdkBridge:
         self._env = env
         self._client_factory = client_factory
         self._permission_handler = permission_handler
+        self._runtime: CopilotRuntime | None = None
         self._loop = EventLoopThread()
         self._client: Any | None = None
         self._known_sessions: set[str] = set()
@@ -112,6 +113,8 @@ class SdkBridge:
             self._loop.run(client.start(), timeout=timeout)
         except Exception as exc:  # protocol/auth/transport failure at handshake
             outcome, message = classify_error(exc)
+            if outcome is BackendOutcome.PROTOCOL_MISMATCH and self._runtime is not None:
+                message = f"{message} {self._runtime.mismatch_hint()}"
             self.close()
             raise SdkStartError(outcome, message) from exc
 
@@ -126,15 +129,18 @@ class SdkBridge:
 
     def _build_client(self) -> Any:
         kwargs: dict[str, Any] = dict(self._auth.client_kwargs())
-        if self._working_directory is not None:
-            kwargs["working_directory"] = self._working_directory
-        if self._base_directory is not None:
-            kwargs["base_directory"] = self._base_directory
-        if self._env is not None:
-            kwargs["env"] = self._env
+        kwargs["mode"] = "coding-agent"
         factory = self._client_factory
         if factory is None:
-            factory = require_sdk().CopilotClient
+            sdk = require_sdk()
+            self._runtime = resolve_copilot_runtime(self._env)
+            kwargs["runtime"] = self._runtime.connection(
+                sdk,
+                working_directory=self._working_directory,
+                base_directory=self._base_directory,
+                env=self._env,
+            )
+            factory = sdk.CopilotClient
         return factory(**kwargs)
 
     # -- per-turn ------------------------------------------------------------
@@ -202,18 +208,20 @@ class SdkBridge:
     ) -> TurnResult:
         if submission is not None:
             session_kwargs = dict(session_kwargs)
-            session_kwargs["tools"] = [
-                build_submission_tool(
-                    submission,
-                    lambda: (
-                        map_result_fields(
-                            events,
-                            default_cwd=working_directory,
-                            include_tool_output=submission.tool_output_names,
-                        ).tool_calls
-                    ),
-                )
-            ]
+            session_kwargs["tools"] = {
+                "definitions": [
+                    build_submission_tool(
+                        submission,
+                        lambda: (
+                            map_result_fields(
+                                events,
+                                default_cwd=working_directory,
+                                include_tool_output=submission.tool_output_names,
+                            ).tool_calls
+                        ),
+                    )
+                ]
+            }
         try:
             session = await self._open_session(session_id, is_new, events, session_kwargs)
         except Exception as exc:
@@ -345,15 +353,15 @@ class SdkBridge:
         if is_new:
             return await client.create_session(
                 session_id=session_id,
-                enable_session_store=True,
-                on_event=collector,
-                on_permission_request=approve,
+                state={"enable_cross_session_store": True},
+                events={"on_event": collector},
+                permissions={"on_request": approve},
                 **session_kwargs,
             )
         return await client.resume_session(
             session_id,
-            on_event=collector,
-            on_permission_request=approve,
+            events={"on_event": collector},
+            permissions={"on_request": approve},
             **session_kwargs,
         )
 

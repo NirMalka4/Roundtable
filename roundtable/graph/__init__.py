@@ -30,6 +30,7 @@ from .model import (
     get_product_name,
     get_report_title,
     register_config_plugins,
+    terminal_tool_family,
     validate_graph_config,
 )
 from .predicates import (
@@ -84,6 +85,7 @@ __all__ = [
     "register_config_plugins",
     "require_compatible_fingerprint",
     "resolve_session_configuration",
+    "terminal_tool_family",
     "validate_config_document",
     "validate_config_meta",
     "validate_graph_config",

@@ -178,24 +178,26 @@ def test_config_map_wired_into_session_kwargs() -> None:
     )
     kwargs = bridge.calls[0]["session_kwargs"]
     assert kwargs == {
-        "agent": "security-review",
-        "custom_agents": [
-            {
-                "name": "security-review",
-                "prompt": "security-review prompt",
-                "infer": False,
-                "display_name": "security-review display",
-                "description": "security-review desc",
-                "tools": ["read"],
-                "mcp_servers": {"ado": {"command": "x"}},
-            }
-        ],
+        "agents": {
+            "selected": "security-review",
+            "definitions": [
+                {
+                    "name": "security-review",
+                    "prompt": "security-review prompt",
+                    "infer": False,
+                    "display_name": "security-review display",
+                    "description": "security-review desc",
+                    "tools": ["read"],
+                    "mcp_servers": {"ado": {"command": "x"}},
+                }
+            ],
+            "local_discovery_only": True,
+        },
         "model": "model-a",
         "working_directory": "/repo",
         "enable_config_discovery": False,
-        "skip_custom_instructions": True,
-        "enable_skills": False,
-        "custom_agents_local_only": True,
+        "instructions": {"skip_custom_instructions": True},
+        "skills": {"enabled": False},
     }
 
 
@@ -210,7 +212,7 @@ def test_reasoning_effort_is_wired_into_every_session_turn() -> None:
     run(agent="reviewer", prompt="first", session_id="s1")
     run(agent="reviewer", prompt="second", session_id="s1")
 
-    assert [call["session_kwargs"]["reasoning_effort"] for call in bridge.calls] == [
+    assert [call["session_kwargs"]["inference"]["reasoning_effort"] for call in bridge.calls] == [
         "high",
         "high",
     ]
@@ -225,10 +227,10 @@ def test_declared_policy_gets_shell_safety_independent_of_agent_name() -> None:
     )
     backend = sdk_runner.SdkBackend(bridge, _agents("arbitrary", tool_policy=policy))
     result = backend.run(RunRequest(agent="arbitrary", prompt="p", timeout_s=720))
-    hooks = bridge.calls[0]["session_kwargs"]["hooks"]
+    hooks = bridge.calls[0]["session_kwargs"]["hooks"]["handlers"]
     assert callable(hooks["on_pre_tool_use"])
     assert bridge.calls[0]["shell_invocation_cap_s"] == 120
-    hook = bridge.calls[0]["session_kwargs"]["hooks"]["on_pre_tool_use"]
+    hook = hooks["on_pre_tool_use"]
     assert (
         hook(
             {"toolName": "powershell", "toolArgs": {"command": "pytest", "initial_wait": 120}},

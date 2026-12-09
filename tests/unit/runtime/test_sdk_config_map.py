@@ -19,7 +19,7 @@ def test_build_session_kwargs_maps_graph_fields_to_custom_agent() -> None:
         cwd="/repo",
     )
 
-    assert kwargs["custom_agents"] == [
+    assert kwargs["agents"]["definitions"] == [
         {
             "name": "security-review",
             "prompt": "You are the security reviewer.",
@@ -30,7 +30,7 @@ def test_build_session_kwargs_maps_graph_fields_to_custom_agent() -> None:
             "mcp_servers": servers,
         }
     ]
-    assert kwargs["agent"] == "security-review"
+    assert kwargs["agents"]["selected"] == "security-review"
     assert kwargs["working_directory"] == "/repo"
 
 
@@ -41,7 +41,7 @@ def test_model_binds_at_the_session_not_the_custom_agent() -> None:
     ambient default while every artifact echoed the declaration."""
     kwargs = build_session_kwargs(agent="a", prompt="body", model="claude-opus-4.8")
     assert kwargs["model"] == "claude-opus-4.8"
-    assert "model" not in kwargs["custom_agents"][0]
+    assert "model" not in kwargs["agents"]["definitions"][0]
 
 
 def test_reasoning_effort_binds_at_the_session_not_the_custom_agent() -> None:
@@ -51,13 +51,13 @@ def test_reasoning_effort_binds_at_the_session_not_the_custom_agent() -> None:
         model="gpt-5.6-sol",
         reasoning_effort="high",
     )
-    assert kwargs["reasoning_effort"] == "high"
-    assert "reasoning_effort" not in kwargs["custom_agents"][0]
+    assert kwargs["inference"]["reasoning_effort"] == "high"
+    assert "reasoning_effort" not in kwargs["agents"]["definitions"][0]
 
 
 def test_undeclared_reasoning_effort_leaves_the_choice_to_the_runtime() -> None:
     kwargs = build_session_kwargs(agent="a", prompt="body", model="gpt-5.6-sol")
-    assert "reasoning_effort" not in kwargs
+    assert "inference" not in kwargs
 
 
 def test_an_undeclared_model_leaves_the_choice_to_the_runtime() -> None:
@@ -66,12 +66,14 @@ def test_an_undeclared_model_leaves_the_choice_to_the_runtime() -> None:
 
 
 def test_omitted_tools_leave_sdk_surface_unrestricted() -> None:
-    custom_agent = build_session_kwargs(agent="a", prompt="body")["custom_agents"][0]
+    custom_agent = build_session_kwargs(agent="a", prompt="body")["agents"]["definitions"][0]
     assert "tools" not in custom_agent
 
 
 def test_empty_tools_are_preserved() -> None:
-    custom_agent = build_session_kwargs(agent="a", prompt="body", tools=())["custom_agents"][0]
+    custom_agent = build_session_kwargs(agent="a", prompt="body", tools=())["agents"][
+        "definitions"
+    ][0]
     assert custom_agent["tools"] == []
 
 
@@ -81,23 +83,23 @@ def test_submission_transport_is_appended_to_explicit_allowlist() -> None:
         prompt="body",
         tools=("read",),
         submission_enabled=True,
-    )["custom_agents"][0]
+    )["agents"]["definitions"][0]
     assert custom_agent["tools"] == ["read", "roundtable_submit_output"]
 
 
 def test_target_repository_injection_is_disabled() -> None:
     kwargs = build_session_kwargs(agent="a", prompt="body", cwd="/untrusted/repo")
     assert kwargs["enable_config_discovery"] is False
-    assert kwargs["skip_custom_instructions"] is True
-    assert kwargs["enable_skills"] is False
-    assert kwargs["custom_agents_local_only"] is True
+    assert kwargs["instructions"]["skip_custom_instructions"] is True
+    assert kwargs["skills"]["enabled"] is False
+    assert kwargs["agents"]["local_discovery_only"] is True
 
 
 def test_mcp_servers_belong_to_custom_agent_not_session() -> None:
     servers = {"fs": {"command": "x"}}
     kwargs = build_session_kwargs(agent="a", prompt="body", mcp_servers=servers)
-    assert kwargs["custom_agents"][0]["mcp_servers"] == servers
-    assert "mcp_servers" not in kwargs
+    assert kwargs["agents"]["definitions"][0]["mcp_servers"] == servers
+    assert "mcp" not in kwargs
 
 
 def test_declared_execution_policy_adds_hooks_independent_of_agent_name() -> None:
@@ -107,7 +109,7 @@ def test_declared_execution_policy_adds_hooks_independent_of_agent_name() -> Non
         prompt="body",
         execution_policy=policy,
     )
-    assert callable(kwargs["hooks"]["on_pre_tool_use"])
+    assert callable(kwargs["hooks"]["handlers"]["on_pre_tool_use"])
 
 
 def test_policy_free_agent_receives_no_hooks() -> None:

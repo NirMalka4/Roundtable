@@ -14,14 +14,18 @@ def resolve_execution_policy(policy: ToolPolicy | None) -> ExecutionPolicy | Non
     """Resolve graph-owned SDK-native limits into backend telemetry."""
     if policy is None:
         return None
+    if not policy.tool_names:
+        return None
+    shell_name = "bash" if policy.bash is not None else "powershell"
+    poll_name = "read_bash" if policy.read_bash is not None else "read_powershell"
+    shell = policy.bash or policy.powershell
+    poll = policy.read_bash or policy.read_powershell
     return ExecutionPolicy(
-        shell_invocation_cap_s=(
-            float(policy.powershell.invocation_cap_seconds) if policy.powershell else None
-        ),
-        background_poll_cap_s=(
-            float(policy.read_powershell.poll_cap_seconds) if policy.read_powershell else None
-        ),
-        detached_allowed=(policy.powershell.detached_allowed if policy.powershell else None),
+        shell_invocation_cap_s=float(shell.invocation_cap_seconds) if shell else None,
+        background_poll_cap_s=float(poll.poll_cap_seconds) if poll else None,
+        detached_allowed=shell.detached_allowed if shell else None,
+        shell_tool=shell_name,
+        poll_tool=poll_name,
     )
 
 
@@ -37,14 +41,14 @@ def enforce_tool_deadlines(
     *,
     policy: ExecutionPolicy,
 ) -> dict | None:
-    """Cap one PowerShell invocation/poll via the SDK's supported pre-tool hook."""
+    """Cap one shell invocation/poll via the SDK's supported pre-tool hook."""
     name = str(input_data.get("toolName") or "").lower()
     args = input_data.get("toolArgs")
     if not isinstance(args, Mapping):
         return None
     modified = dict(args)
     changed = False
-    if name == "powershell":
+    if name == policy.shell_tool:
         if policy.detached_allowed is False and args.get("detach") is True:
             modified["detach"] = False
             changed = True
@@ -54,7 +58,7 @@ def enforce_tool_deadlines(
         if bounded is not None and bounded != args.get("initial_wait"):
             modified["initial_wait"] = bounded
             changed = True
-    elif name == "read_powershell":
+    elif name == policy.poll_tool:
         if policy.background_poll_cap_s is None:
             return None
         bounded = _bounded(args.get("delay"), policy.background_poll_cap_s)

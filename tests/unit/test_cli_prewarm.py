@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from roundtable import cli
+from roundtable.capabilities import RuntimeCapabilities, always_on_tool_names, builtin_tool_names
 from roundtable.mcp import prewarm as mp
 
 
@@ -42,7 +43,15 @@ def _stub_review(monkeypatch, tmp_path: Path, mcp_servers: dict[str, dict]) -> d
     monkeypatch.setattr(
         cli,
         "_resolve_runtime_preflight_or_report",
-        lambda *_args: SimpleNamespace(),
+        lambda *_args: RuntimeCapabilities(
+            model_ids=frozenset(),
+            builtin_tool_ids=builtin_tool_names(),
+            always_on_tool_ids=always_on_tool_names(),
+            cli_version="1.0.110",
+            sdk_package_version="1.0.10rc1",
+            sdk_protocol_version="3",
+            tool_source="cache",
+        ),
     )
     monkeypatch.setattr(
         cli,

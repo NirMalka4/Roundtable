@@ -98,6 +98,26 @@ def test_tool_deadline_forces_declared_shell_to_remain_attached() -> None:
     }
 
 
+def test_bash_policy_caps_waits_and_detach_without_touching_powershell() -> None:
+    policy = resolve_execution_policy(
+        ToolPolicy(bash=PowershellToolPolicy(120, False), read_bash=ReadPowershellToolPolicy(30))
+    )
+    assert policy is not None
+    shell_args = {"command": "pytest", "initial_wait": 600, "detach": True}
+    assert enforce_tool_deadlines(
+        {"toolName": "bash", "toolArgs": shell_args}, {}, policy=policy
+    ) == {"modifiedArgs": {"command": "pytest", "initial_wait": 120, "detach": False}}
+    assert enforce_tool_deadlines(
+        {"toolName": "read_bash", "toolArgs": {"delay": 60}}, {}, policy=policy
+    ) == {"modifiedArgs": {"delay": 30}}
+    assert (
+        enforce_tool_deadlines(
+            {"toolName": "powershell", "toolArgs": shell_args}, {}, policy=policy
+        )
+        is None
+    )
+
+
 def test_tool_deadline_hook_caps_wait_to_invocation_limit() -> None:
     policy = resolve_execution_policy(_declared_policy())
     assert policy is not None

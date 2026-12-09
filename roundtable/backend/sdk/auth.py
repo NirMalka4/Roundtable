@@ -1,7 +1,7 @@
 """Auth precedence resolver for the SDK backend (pure — no SDK import).
 
 The CLI backend inherits the operator's ambient Copilot login. The SDK is
-**explicit**: ``CopilotClient(github_token=..., use_logged_in_user=...)``. This
+**explicit**: ``CopilotClient(github=...)``. This
 module decides *which* auth to hand the client, from a fixed precedence:
 
     explicit github_token  >  env GITHUB_TOKEN  >  env GH_TOKEN  >  logged-in user
@@ -52,8 +52,8 @@ class AuthConfig:
     def client_kwargs(self) -> dict[str, object]:
         """Kwargs for ``CopilotClient`` — the one place the token leaves this object."""
         if self.mode is AuthMode.TOKEN:
-            return {"github_token": self._token, "use_logged_in_user": False}
-        return {"use_logged_in_user": True}
+            return {"github": {"token": self._token, "use_logged_in_user": False}}
+        return {"github": {"use_logged_in_user": True}}
 
     def __repr__(self) -> str:  # redact — dataclass default would print the token
         return f"AuthConfig(mode={self.mode.value!r}, source={self.source!r}, token=<redacted>)"

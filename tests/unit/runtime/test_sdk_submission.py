@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 from types import SimpleNamespace
 
 from roundtable.backend import OutputSubmission, SubmissionValidation
 from roundtable.backend.sdk import build_submission_tool, require_sdk
+from roundtable.backend.sdk.config_map import build_session_kwargs
 
 
 def _contract() -> OutputSubmission:
@@ -126,10 +126,43 @@ def test_retained_domain_diagnostic_never_keeps_candidate_derived_message():
     assert secret not in json.dumps(retained)
 
 
-def test_installed_sdk_exposes_parameters_terminal_flag_and_wire_mapping():
-    copilot = require_sdk()
-    annotations = copilot.Tool.__annotations__
-    source = inspect.getsource(copilot.CopilotClient.create_session)
-    assert "parameters" in annotations
-    assert "is_terminal" in annotations
-    assert 'definition["isTerminal"] = True' in source
+def test_installed_sdk_serializes_terminal_submission_on_create_and_resume(monkeypatch, tmp_path):
+    sdk = require_sdk()
+    executable = tmp_path / "copilot"
+    executable.touch()
+    client = sdk.CopilotClient(
+        mode="coding-agent",
+        runtime=sdk.RuntimeConnection.for_spawned_stdio(path=str(executable)),
+        github={"use_logged_in_user": False},
+    )
+    requests = {}
+
+    class FakeRpc:
+        async def request(self, method, payload, **_kwargs):
+            requests[method] = payload
+            if method in ("session.create", "session.resume"):
+                return {"sessionId": "submission-contract"}
+            assert method == "session.options.update"
+            return {"success": True}
+
+    monkeypatch.setattr(client, "_client", FakeRpc())
+    contract = _contract()
+    kwargs = build_session_kwargs(
+        agent="reviewer", prompt="Review", tools=("view",), submission_enabled=True
+    )
+    kwargs["tools"] = {"definitions": [build_submission_tool(contract, list)]}
+
+    async def exercise():
+        await client.create_session(session_id="submission-contract", **kwargs)
+        await client.resume_session("submission-contract", **kwargs)
+
+    asyncio.run(exercise())
+
+    for method in ("session.create", "session.resume"):
+        payload = requests[method]
+        tool = payload["tools"]["definitions"][0]
+        assert tool["name"] == "roundtable_submit_output"
+        assert tool["parameters"] == contract.parameters
+        assert tool["isTerminal"] is True
+        assert payload["agents"]["selected"] == "reviewer"
+        assert payload["agents"]["definitions"][0]["tools"] == ["view", tool["name"]]

@@ -168,6 +168,8 @@ def run_review(
     replay_context: Mapping[str, Any] | None = None,
     review_settings: Mapping[str, Any] | None = None,
     cwd: str | None = None,
+    grantable_tools: frozenset[str] | None = None,
+    backend_env: Mapping[str, str] | None = None,
 ) -> ReviewResult:
     """Run the full review and persist its artifacts.
 
@@ -237,6 +239,8 @@ def run_review(
             cwd=cwd,
             changed_files=tuple(changed_files or ()),
             mcp_servers_by_key=mcp_servers_by_key,
+            grantable_tools=grantable_tools,
+            backend_env=backend_env,
             agent_input_builder=ReviewAgentInputBuilder(
                 configuration=cfg,
                 session_header=session_header,
@@ -347,6 +351,7 @@ def run_review(
         git_context=git_context,
         configuration=cfg,
         source_payloads=source_payloads,
+        grantable_tools=grantable_tools,
         replay_context=replay_context,
         log_lines=[
             f"[review] session={sid}",
@@ -368,7 +373,7 @@ def run_review(
             print(f"[review] index rebuild skipped: {err}", file=sys.stderr)
 
     if dump_prompts:
-        _dump_prompts(persist.session_dir, scheduler.results, bundle_root, cfg)
+        _dump_prompts(persist.session_dir, scheduler.results, bundle_root, cfg, grantable_tools)
 
     return ReviewResult(
         verdict=verdict,
@@ -387,6 +392,7 @@ def _dump_prompts(
     agent_outcomes,
     bundle_root,
     config: Configuration,
+    grantable_tools: frozenset[str] | None,
 ) -> None:
     """Best-effort per-agent prompt dump (T0 parity). Never fails a review."""
     try:
@@ -394,7 +400,9 @@ def _dump_prompts(
         from roundtable.runtime import system_prompts_by_key
 
         root = bundle_root or config.root / "prompts" / "Reviewer"
-        system_prompts = system_prompts_by_key(root, config.entries)
+        system_prompts = system_prompts_by_key(
+            root, config.entries, grantable_tools=grantable_tools
+        )
         dump_session_prompts(
             session_dir,
             agent_outcomes=agent_outcomes,

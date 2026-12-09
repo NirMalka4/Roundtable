@@ -75,13 +75,10 @@ agents:
   - view
   - rg
   - glob
-  - powershell
-  - read_powershell
-  - stop_powershell
-  - list_powershell
   - web_fetch
   - ado-code-read/repo_get_pull_request_by_id
   - ado-code-read/repo_get_pull_request_changes
+  terminal_tools: [bash, powershell]
   model: gpt-5.3-codex
   reasoning_effort: medium
   timeout_seconds: 720
@@ -108,10 +105,7 @@ agents:
   - view
   - rg
   - glob
-  - powershell
-  - read_powershell
-  - stop_powershell
-  - list_powershell
+  terminal_tools: [bash, powershell]
   model: gpt-6.1-sol
   reasoning_effort: high
   timeout_seconds: 1200
@@ -139,10 +133,6 @@ agents:
   - view
   - rg
   - glob
-  - powershell
-  - read_powershell
-  - stop_powershell
-  - list_powershell
   - ado-code-read/repo_get_pull_request_by_id
   - ado-code-read/repo_get_pull_request_changes
   - ado-code-read/repo_get_file_content
@@ -151,6 +141,7 @@ agents:
   - ado-code-read/wit_get_work_item
   - ado-code-read/wiki_list_pages
   - ado-code-read/wiki_get_page_content
+  terminal_tools: [bash, powershell]
   model: gpt-5.6-sol
   reasoning_effort: medium
   # `knowledge_based_answer` may consume its full 900-second server budget;
@@ -177,11 +168,10 @@ agents:
   - view
   - rg
   - glob
-  - powershell
-  - read_powershell
-  - stop_powershell
-  - list_powershell
+  terminal_tools: [bash, powershell]
   tool_policy:
+    bash: {invocation_cap_seconds: 120, detached_allowed: false}
+    read_bash: {poll_cap_seconds: 30}
     powershell:
       invocation_cap_seconds: 120
       detached_allowed: false
@@ -243,10 +233,6 @@ agents:
   - view
   - rg
   - glob
-  - powershell
-  - read_powershell
-  - stop_powershell
-  - list_powershell
   - web_fetch
   - ado-code-read/repo_get_pull_request_by_id
   - ado-code-read/repo_get_pull_request_changes
@@ -254,6 +240,7 @@ agents:
   - ado-code-read/repo_list_directory
   - ado-code-read/repo_get_repo_by_name_or_id
   - ado-code-read/repo_get_branch_by_name
+  terminal_tools: [bash, powershell]
   model: gpt-6.1-sol
   reasoning_effort: high
   timeout_seconds: 720

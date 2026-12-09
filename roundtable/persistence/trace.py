@@ -401,6 +401,7 @@ def persist_session(
     source_payloads: Mapping[str, str] | None = None,
     replay_context: Mapping[str, Any] | None = None,
     run_result: RunResult | None = None,
+    grantable_tools: frozenset[str] | None = None,
 ) -> PersistResult:
     """Persist ``trace.json`` + a human report (+ optional log) atomically.
 
@@ -484,7 +485,7 @@ def persist_session(
 
     write_atomic(
         session_dir / "graph.json",
-        snapshot_to_json(build_graph_snapshot(configuration)),
+        snapshot_to_json(build_graph_snapshot(configuration, grantable_tools=grantable_tools)),
     )
 
     # Configuration identity is separate from the report-oriented graph snapshot:

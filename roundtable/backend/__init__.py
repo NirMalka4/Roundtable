@@ -32,6 +32,8 @@ from .result import (
     retain_submission_diagnostics,
 )
 from .sdk import SdkBridge, TurnResult, require_sdk, resolve_auth, sdk_versions
+from .sdk.compat import resolve_copilot_runtime
+from .sdk.errors import classify_error
 from .sdk_runner import SdkBackend, make_sdk_run_agent, sdk_backend
 from .usage import (
     EMPTY_USAGE,
@@ -91,6 +93,7 @@ __all__ = [
     "backend_context",
     "backend_provider",
     "build_valid_stub",
+    "classify_error",
     "format_ai_credits",
     "make_mock_run_agent",
     "make_sdk_run_agent",
@@ -100,6 +103,7 @@ __all__ = [
     "register_backend",
     "require_sdk",
     "resolve_auth",
+    "resolve_copilot_runtime",
     "retain_submission_diagnostics",
     "sdk_backend",
     "sdk_versions",

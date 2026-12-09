@@ -8,6 +8,8 @@ dropped rather than turned into a name an observed call is measured against.
 
 from __future__ import annotations
 
+from roundtable.bundle import resolve_bundle
+from roundtable.graph import Configuration, terminal_tool_family
 from roundtable.mcp.registry import cli_tool_inventory
 from roundtable.persistence.graph_snapshot import _expand_mcp_grant, build_graph_snapshot
 
@@ -37,6 +39,18 @@ def test_every_expanded_name_is_in_the_registry_inventory() -> None:
 def test_the_snapshot_carries_the_inventory_the_verdict_needs() -> None:
     snap = build_graph_snapshot()
     assert set(snap.mcp_tool_inventory) == cli_tool_inventory()
+
+
+def test_snapshot_records_the_selected_terminal_grant_not_all_alternatives() -> None:
+    config = Configuration.from_file(resolve_bundle("buddies"))
+    snap = build_graph_snapshot(config, grantable_tools=frozenset(terminal_tool_family("bash")))
+    assert set(snap.agents["redgreen"].declared_tools) == {
+        "view",
+        "rg",
+        "glob",
+        *terminal_tool_family("bash"),
+    }
+    assert "bash" not in snap.agents["smellcheck"].declared_tools
 
 
 def test_an_agents_mcp_grant_counts_exactly_its_slash_form_declarations() -> None:

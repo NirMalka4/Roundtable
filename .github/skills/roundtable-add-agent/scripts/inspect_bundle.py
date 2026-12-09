@@ -61,22 +61,22 @@ def _schema_evidence(config: Configuration, relpath: str | None) -> dict[str, An
     }
 
 
-def _tool_policy_evidence(policy: object) -> dict[str, Any] | None:
+def _tool_policy_evidence(policy: Any) -> dict[str, Any] | None:
     if policy is None:
         return None
-    evidence: dict[str, Any] = {}
-    powershell = getattr(policy, "powershell", None)
-    if powershell is not None:
-        evidence["powershell"] = {
-            "invocationCapSeconds": powershell.invocation_cap_seconds,
-            "detachedAllowed": powershell.detached_allowed,
-        }
-    read_powershell = getattr(policy, "read_powershell", None)
-    if read_powershell is not None:
-        evidence["readPowershell"] = {
-            "pollCapSeconds": read_powershell.poll_cap_seconds,
-        }
-    return evidence
+    names = {"read_powershell": "readPowershell", "read_bash": "readBash"}
+    return {
+        names.get(name, name): (
+            {"pollCapSeconds": limits.poll_cap_seconds}
+            if name.startswith("read_")
+            else {
+                "invocationCapSeconds": limits.invocation_cap_seconds,
+                "detachedAllowed": limits.detached_allowed,
+            }
+        )
+        for name in policy.tool_names
+        for limits in (getattr(policy, name),)
+    }
 
 
 def _delivery_declaration(root: Path) -> dict[str, Any]:
@@ -168,6 +168,7 @@ def inspect(config_arg: str, agent_key: str | None = None) -> dict[str, Any]:
                     {"server": binding.server, "usage": binding.usage} for binding in entry.mcp
                 ],
                 "tools": list(entry.tools) if entry.tools is not None else None,
+                "terminalTools": list(entry.terminal_tools),
                 "toolPolicy": _tool_policy_evidence(entry.tool_policy),
             }
             for entry in entries

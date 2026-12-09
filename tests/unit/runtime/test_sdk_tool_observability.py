@@ -162,10 +162,18 @@ def test_timeout_phase_sweeps_model_foreground_and_background_wait() -> None:
     ]
 
 
-@pytest.mark.parametrize("control_tool", ["stop_powershell", "read_powershell"])
-def test_failed_shell_control_keeps_background_process_active(control_tool) -> None:
+@pytest.mark.parametrize(
+    ("shell", "control_tool"),
+    [
+        ("powershell", "stop_powershell"),
+        ("powershell", "read_powershell"),
+        ("bash", "stop_bash"),
+        ("bash", "read_bash"),
+    ],
+)
+def test_failed_shell_control_keeps_background_process_active(shell, control_tool) -> None:
     events = [
-        _start("c1", "powershell", {"command": "pytest"}, 0),
+        _start("c1", shell, {"command": "pytest"}, 0),
         _complete("c1", text="<shellId: sh-2 running>", offset=1),
         _start("c2", control_tool, {"shellId": "sh-2"}, 2),
         _event(
